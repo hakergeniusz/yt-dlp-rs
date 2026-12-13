@@ -102,6 +102,18 @@ or runtime.
    parser, `--format-sort`, full yt-dlp option surface. Each is a
    candidate PR; see `CONTRIBUTING.md` (AI contributions welcome).
 
+### 2026-12-13 follow-up: format ranking and container fixes
+
+- A live comparison on `tW3oXdl1E64` showed v0.1.0 picking itag 303
+  (VP9 1080p60, 60.67 MiB) while upstream picked 399 (AV1 1080p60,
+  10.43 MiB). Upstream's default sort places `vcodec` before size/bitrate
+  and orders AV1 above VP9; `rank_key` now does the same, and
+  `ba` prefers Opus over AAC. v0.1.1 selects `399+251` for this video.
+- Mixed MP4/AV1 video + WebM/Opus audio is now merged into `.webm`
+  (MP4 cannot carry Opus); VP9 + AAC still falls back to `.mkv`.
+  Verified full download: 15 MB AV1+Opus WebM, ffprobe confirms both
+  streams and 235.341s duration.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;

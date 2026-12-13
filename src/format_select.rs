@@ -211,7 +211,7 @@ fn pool_for_word(word: &str, formats: &[Format]) -> Vec<Format> {
 /// Quality ranking, higher is better. Tuple order approximates upstream's
 /// format sort for YouTube itags: storyboards last, then height, width,
 /// fps, total bitrate, codec preference, then filesize.
-pub fn rank_key(f: &Format) -> (i64, i64, i64, i64, i64, i64, i64) {
+pub fn rank_key(f: &Format) -> (i64, i64, i64, i64, i64, i64, i64, i64) {
     let storyboard_penalty = if f.is_storyboard() { 0 } else { 1 };
     let height = f.height.unwrap_or(0);
     let width = f.width.unwrap_or(0);
@@ -222,14 +222,18 @@ pub fn rank_key(f: &Format) -> (i64, i64, i64, i64, i64, i64, i64) {
     let size = f.size_approx().min(i64::MAX as u64) as i64;
     // For audio-only formats height is 0 for all, so bitrate decides -
     // but tbr sits after fps in the tuple; audio fps is 0 too, fine.
+    // Upstream's default sort puts vcodec before size/bitrate: AV1 wins
+    // over VP9 at the same resolution/fps even when its bitrate is lower.
+    // Audio-only formats have height/fps 0, so acodec decides there.
     (
         storyboard_penalty,
         height,
         width,
         fps,
-        tbr,
-        vcodec_prio * 10 + acodec_prio,
+        vcodec_prio,
+        acodec_prio,
         size,
+        tbr,
     )
 }
 
@@ -238,7 +242,9 @@ fn codec_prio(codec: &str) -> i64 {
     if c == "none" || c.is_empty() {
         return 0;
     }
-    if c.starts_with("av01") || c.starts_with("vp9") || c.starts_with("vp09") {
+    if c.starts_with("av01") {
+        40
+    } else if c.starts_with("vp9") || c.starts_with("vp09") {
         30
     } else if c.starts_with("avc1") || c.starts_with("h264") {
         20
@@ -510,17 +516,17 @@ mod tests {
         assert!(s[0].is_merge());
         assert_eq!(s[0].formats().len(), 2);
         let s = select(&f, "bv*+ba/b").unwrap();
-        assert_eq!(s[0].formats()[0].format_id, "137");
+        assert_eq!(s[0].formats()[0].format_id, "248"); // vp9 beats avc at same res
+        assert_eq!(s[0].formats()[1].format_id, "251"); // opus beats mp4a
         let s = select(&f, "ba").unwrap();
-        // 140 has slightly higher tbr than 251 here
-        assert_eq!(s[0].primary().format_id, "140");
+        assert_eq!(s[0].primary().format_id, "251");
     }
 
     #[test]
     fn filters_and_fallback() {
         let f = fmts();
         let s = select(&f, "bv*[height<=720]").unwrap();
-        assert_eq!(s[0].primary().format_id, "136");
+        assert_eq!(s[0].primary().format_id, "136"); // only 720p video in fixture
         let s = select(&f, "bv*[height<=720][ext=mp4]+ba[ext=m4a]/best").unwrap();
         assert_eq!(s[0].formats()[0].format_id, "136");
         assert_eq!(s[0].formats()[1].format_id, "140");
@@ -538,9 +544,38 @@ mod tests {
         let s = select(&f, "137,140").unwrap();
         assert_eq!(s.len(), 2);
         let s = select(&f, "wa").unwrap();
-        assert_eq!(s[0].primary().format_id, "251");
+        assert_eq!(s[0].primary().format_id, "140"); // worst codec: mp4a < opus
         let s = select(&f, "wv").unwrap();
         assert_eq!(s[0].primary().format_id, "136");
+    }
+
+    #[test]
+    fn av1_preferred_over_vp9_at_same_quality() {
+        // Explicit tie case: AV1 must beat VP9 at the same res/fps even
+        // though its bitrate is lower, matching upstream's vcodec ordering.
+        let mut tie = Vec::new();
+        let mut av1 = Format::new("399", "mp4");
+        av1.vcodec = "av01.0.09M.08".into();
+        av1.acodec = "none".into();
+        av1.width = Some(1920);
+        av1.height = Some(1080);
+        av1.fps = Some(60.0);
+        av1.tbr = Some(1022.0);
+        av1.filesize = Some(10_000_000);
+        av1.url = Some("https://example.com/av1".into());
+        let mut vp9 = Format::new("303", "webm");
+        vp9.vcodec = "vp9".into();
+        vp9.acodec = "none".into();
+        vp9.width = Some(1920);
+        vp9.height = Some(1080);
+        vp9.fps = Some(60.0);
+        vp9.tbr = Some(3454.0);
+        vp9.filesize = Some(60_000_000);
+        vp9.url = Some("https://example.com/vp9".into());
+        tie.push(vp9);
+        tie.push(av1);
+        let s = select(&tie, "bv*").unwrap();
+        assert_eq!(s[0].primary().format_id, "399");
     }
 
     #[test]

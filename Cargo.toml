@@ -1,6 +1,6 @@
 [package]
 name = "yt-dlp-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "A standalone Rust downloader for YouTube, in the spirit of yt-dlp - YouTube only, no Python, no yt-dlp dependency"

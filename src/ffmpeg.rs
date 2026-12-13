@@ -499,9 +499,49 @@ pub fn merge_ext_for(sel: &crate::model::SelectedFormat, preferred: Option<&str>
         return "mkv".to_string();
     }
     let has_mp4 = fs.iter().any(|f| f.ext == "mp4" || f.ext == "m4a");
-    let has_webm_video = fs.iter().any(|f| f.ext == "webm" && f.has_video());
-    if has_mp4 && has_webm_video {
-        return "mkv".to_string();
+    if has_mp4 && has_webm {
+        // MP4 cannot hold Opus/Vorbis audio. WebM can hold AV1/VP9 + Opus,
+        // which is the common `399+251` mix; everything else goes to MKV.
+        let webm_safe = fs.iter().all(|f| {
+            (!f.has_video()
+                || f.vcodec.starts_with("av01")
+                || f.vcodec.starts_with("vp9")
+                || f.vcodec.starts_with("vp8"))
+                && (!f.has_audio()
+                    || f.acodec.starts_with("opus")
+                    || f.acodec.starts_with("vorbis"))
+        });
+        return if webm_safe { "webm" } else { "mkv" }.to_string();
     }
     merge_output_ext(&sel.exts(), preferred)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Format, SelectedFormat};
+
+    #[test]
+    fn mixed_mp4_video_and_opus_webm_audio_use_webm() {
+        let mut video = Format::new("399", "mp4");
+        video.vcodec = "av01.0.09M.08".into();
+        video.acodec = "none".into();
+        let mut audio = Format::new("251", "webm");
+        audio.vcodec = "none".into();
+        audio.acodec = "opus".into();
+        let sel = SelectedFormat::Merged(vec![video, audio]);
+        assert_eq!(merge_ext_for(&sel, None), "webm");
+    }
+
+    #[test]
+    fn vp9_webm_and_aac_m4a_use_mkv() {
+        let mut video = Format::new("303", "webm");
+        video.vcodec = "vp9".into();
+        video.acodec = "none".into();
+        let mut audio = Format::new("140", "m4a");
+        audio.vcodec = "none".into();
+        audio.acodec = "mp4a.40.2".into();
+        let sel = SelectedFormat::Merged(vec![video, audio]);
+        assert_eq!(merge_ext_for(&sel, None), "mkv");
+    }
 }
