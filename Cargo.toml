@@ -1,0 +1,52 @@
+[package]
+name = "yt-dlp-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "A standalone Rust downloader for YouTube, in the spirit of yt-dlp - YouTube only, no Python, no yt-dlp dependency"
+repository = "https://github.com/hakergeniusz/yt-dlp-rs"
+readme = "README.md"
+keywords = ["youtube", "downloader", "yt-dlp", "innertube", "cli"]
+categories = ["command-line-utilities", "multimedia::video"]
+rust-version = "1.82"
+
+[[bin]]
+name = "yt-dlp-rs"
+path = "src/main.rs"
+
+[lib]
+name = "yt_dlp_rs"
+path = "src/lib.rs"
+
+[features]
+default = ["quickjs"]
+# Embedded QuickJS (via rquickjs) for solving YouTube player signature/`n`
+# challenges from `signatureCipher` formats. Disable with --no-default-features
+# to build a pure-Rust binary that relies on direct-URL InnerTube clients.
+quickjs = ["dep:rquickjs"]
+# Read cookies from a Firefox profile (`--cookies-from-browser firefox`).
+# Off by default: it pulls in a bundled SQLite build.
+browser-cookies = ["dep:rusqlite"]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-native-roots",
+    "gzip",
+    "brotli",
+    "json",
+    "stream",
+    "socks",
+] }
+futures-util = "0.3"
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+percent-encoding = "2"
+url = "2"
+rquickjs = { version = "0.9", optional = true }
+rusqlite = { version = "0.32", optional = true, features = ["bundled"] }

@@ -1,0 +1,499 @@
+//! Download engine: resumable single-file HTTP, native HLS segment
+//! downloading, and storyboard (`mhtml`) assembly. Progress is reported
+//! through `indicatif` when enabled, otherwise via a live line to stderr.
+
+use anyhow::{bail, Context, Result};
+use futures_util::StreamExt;
+use indicatif::{ProgressBar, ProgressStyle};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Debug, Clone)]
+pub struct DownloadOpts {
+    pub continue_download: bool,
+    pub retries: usize,
+    pub fragment_retries: usize,
+    pub rate_limit_bps: Option<u64>,
+    pub no_progress: bool,
+    pub quiet: bool,
+    pub cookie_header: Option<String>,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl Default for DownloadOpts {
+    fn default() -> Self {
+        Self {
+            continue_download: true,
+            retries: 3,
+            fragment_retries: 3,
+            rate_limit_bps: None,
+            no_progress: false,
+            quiet: false,
+            cookie_header: None,
+            headers: BTreeMap::new(),
+        }
+    }
+}
+
+fn part_path(dest: &Path) -> PathBuf {
+    let mut s = dest.as_os_str().to_owned();
+    s.push(".part");
+    PathBuf::from(s)
+}
+
+pub fn make_progress(total: Option<u64>, label: &str, no_progress: bool) -> ProgressBar {
+    let pb = match total {
+        Some(t) if t > 0 => ProgressBar::new(t),
+        _ => ProgressBar::new_spinner(),
+    };
+    if no_progress {
+        pb.set_draw_target(indicatif::ProgressDrawTarget::hidden());
+    } else {
+        pb.set_style(
+            ProgressStyle::default_bar()
+                .template("{msg} {spinner:.green} [{elapsed_precise}] [{wide_bar:.cyan/blue}] {bytes}/{total_bytes} ({eta})")
+                .unwrap_or_else(|_| ProgressStyle::default_bar()),
+        );
+    }
+    pb.set_message(label.to_string());
+    pb.enable_steady_tick(Duration::from_millis(200));
+    pb
+}
+
+/// Download `url` to `dest` (atomically via `.part` + rename), resuming
+/// from an existing `.part` when `continue_download` is set.
+pub async fn download_http(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    opts: &DownloadOpts,
+) -> Result<u64> {
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("creating directory {}", parent.display()))?;
+        }
+    }
+    let part = part_path(dest);
+    let mut attempt: usize = 0;
+    loop {
+        match download_http_once(client, url, dest, &part, opts).await {
+            Ok(n) => return Ok(n),
+            Err(e) => {
+                attempt += 1;
+                if attempt > opts.retries {
+                    return Err(e);
+                }
+                if !opts.quiet {
+                    eprintln!(
+                        "WARNING: download failed, retrying ({attempt}/{}): {e}",
+                        opts.retries
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
+            }
+        }
+    }
+}
+
+async fn download_http_once(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    part: &Path,
+    opts: &DownloadOpts,
+) -> Result<u64> {
+    let mut resume_from: u64 = 0;
+    if opts.continue_download {
+        if let Ok(meta) = tokio::fs::metadata(part).await {
+            resume_from = meta.len();
+        }
+    }
+    let mut req = client.get(url);
+    for (k, v) in &opts.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(c) = &opts.cookie_header {
+        req = req.header("Cookie", c.as_str());
+    }
+    if resume_from > 0 {
+        req = req.header("Range", format!("bytes={resume_from}-"));
+    }
+    let resp = req.send().await.context("downloading")?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_from > 0 {
+        // .part already complete (or server can't resume): treat as done
+        // if it has content; rename below.
+        tokio::fs::rename(part, dest)
+            .await
+            .with_context(|| format!("renaming {} -> {}", part.display(), dest.display()))?;
+        return Ok(resume_from);
+    }
+    if !status.is_success() {
+        bail!("HTTP Error {} downloading {}", status.as_u16(), url);
+    }
+    let (mut file, mut downloaded, total) =
+        if status == reqwest::StatusCode::PARTIAL_CONTENT && resume_from > 0 {
+            let f = tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(part)
+                .await
+                .context("opening .part for append")?;
+            let total = parse_content_range_total(resp.headers())
+                .or_else(|| resp.content_length().map(|l| l + resume_from));
+            (f, resume_from, total)
+        } else {
+            // server ignored Range (or fresh): restart from scratch
+            let f = tokio::fs::File::create(part)
+                .await
+                .context("creating .part file")?;
+            (f, 0u64, resp.content_length())
+        };
+    let pb = make_progress(
+        total,
+        &format!("[download] {}", dest.display()),
+        opts.no_progress || opts.quiet,
+    );
+    pb.set_position(downloaded);
+    let mut stream = resp.bytes_stream();
+    let mut window_started = std::time::Instant::now();
+    let mut window_bytes: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("reading download stream")?;
+        file.write_all(&chunk).await.context("writing download")?;
+        downloaded += chunk.len() as u64;
+        window_bytes += chunk.len() as u64;
+        pb.set_position(downloaded);
+        if let Some(limit) = opts.rate_limit_bps {
+            if limit > 0 {
+                let elapsed = window_started.elapsed().as_secs_f64();
+                let budget = limit as f64 * 1.0; // per-second roughly
+                if (window_bytes as f64) > budget && elapsed < 1.0 {
+                    tokio::time::sleep(Duration::from_secs_f64(1.0 - elapsed)).await;
+                    window_started = std::time::Instant::now();
+                    window_bytes = 0;
+                } else if elapsed >= 1.0 {
+                    window_started = std::time::Instant::now();
+                    window_bytes = 0;
+                }
+            }
+        }
+    }
+    file.flush().await.context("flushing download")?;
+    drop(file);
+    pb.finish_and_clear();
+    if let Some(t) = total {
+        if downloaded < t {
+            // Incomplete read without error (connection dropped): keep
+            // .part for resume and signal retry.
+            bail!("download incomplete: got {downloaded} of {t} bytes");
+        }
+    }
+    tokio::fs::rename(part, dest)
+        .await
+        .with_context(|| format!("renaming {} -> {}", part.display(), dest.display()))?;
+    Ok(downloaded)
+}
+
+fn parse_content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let v = headers.get("content-range")?.to_str().ok()?;
+    let total = v.rsplit('/').next()?;
+    if total == "*" {
+        None
+    } else {
+        total.parse().ok()
+    }
+}
+
+/// Download a small/medium resource fully into memory (thumbnails, subs).
+pub async fn fetch_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    cookie_header: Option<&str>,
+    retries: usize,
+) -> Result<Vec<u8>> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut req = client.get(url);
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(c) = cookie_header {
+            req = req.header("Cookie", c);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if !status.is_success() {
+                    if status.as_u16() >= 500 && attempt <= retries {
+                        tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+                        continue;
+                    }
+                    bail!("HTTP Error {} fetching {url}", status.as_u16());
+                }
+                match resp.bytes().await {
+                    Ok(b) => return Ok(b.to_vec()),
+                    Err(e) => {
+                        if attempt > retries {
+                            return Err(e.into());
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if attempt > retries {
+                    return Err(e.into());
+                }
+                tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+            }
+        }
+    }
+}
+
+pub async fn fetch_text(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    cookie_header: Option<&str>,
+    retries: usize,
+) -> Result<String> {
+    let bytes = fetch_bytes(client, url, headers, cookie_header, retries).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ---------------------------------------------------------------- HLS
+
+#[derive(Debug, Clone)]
+pub struct HlsSegment {
+    pub url: String,
+    pub init_url: Option<String>,
+}
+
+/// Parse a media playlist into segments (init segment first when present).
+pub fn parse_media_playlist(text: &str, base_url: &str) -> Result<Vec<HlsSegment>> {
+    let mut segments = Vec::new();
+    let mut init_url: Option<String> = None;
+    let mut current_init: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
+            if let Some(uri) = extract_quoted(rest, "URI") {
+                current_init = Some(resolve_url(base_url, &uri));
+                continue;
+            }
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let seg_url = resolve_url(base_url, line);
+        if init_url.is_none() {
+            init_url = current_init.clone();
+        }
+        segments.push(HlsSegment {
+            url: seg_url,
+            init_url: current_init.clone(),
+        });
+    }
+    // Attach init only to the first segment (concat order handles fMP4).
+    for (i, s) in segments.iter_mut().enumerate() {
+        if i > 0 {
+            s.init_url = None;
+        }
+    }
+    let _ = init_url;
+    Ok(segments)
+}
+
+fn extract_quoted(s: &str, key: &str) -> Option<String> {
+    let pat = format!("{key}=");
+    let start = s.find(&pat)? + pat.len();
+    let rest = &s[start..];
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn resolve_url(base: &str, rel: &str) -> String {
+    if rel.starts_with("http") {
+        return rel.to_string();
+    }
+    match url::Url::parse(base).and_then(|b| b.join(rel)) {
+        Ok(u) => u.to_string(),
+        Err(_) => rel.to_string(),
+    }
+}
+
+/// Pick the best variant from a master playlist (highest bandwidth).
+pub fn pick_best_hls_variant(text: &str, base_url: &str) -> Option<String> {
+    let mut best: Option<(u64, String)> = None;
+    let mut pending_bw: u64 = 0;
+    let mut pending = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            pending = true;
+            pending_bw = attrs
+                .split(',')
+                .find_map(|p| {
+                    p.trim()
+                        .strip_prefix("BANDWIDTH=")
+                        .and_then(|b| b.parse().ok())
+                })
+                .unwrap_or(0);
+        } else if pending && !line.is_empty() && !line.starts_with('#') {
+            let u = resolve_url(base_url, line);
+            let better = match &best {
+                None => true,
+                Some((bw, _)) => pending_bw >= *bw,
+            };
+            if better {
+                best = Some((pending_bw, u));
+            }
+            pending = false;
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+/// Native HLS download: media playlist segments concatenated in order.
+pub async fn download_hls(
+    client: &reqwest::Client,
+    manifest_url: &str,
+    dest: &Path,
+    opts: &DownloadOpts,
+) -> Result<u64> {
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await.ok();
+        }
+    }
+    let headers = &opts.headers;
+    let cookie = opts.cookie_header.as_deref();
+    let mut url = manifest_url.to_string();
+    let mut text = fetch_text(client, &url, headers, cookie, opts.fragment_retries).await?;
+    if text.contains("#EXT-X-STREAM-INF") {
+        if let Some(variant) = pick_best_hls_variant(&text, &url) {
+            url = variant;
+            text = fetch_text(client, &url, headers, cookie, opts.fragment_retries).await?;
+        }
+    }
+    let segments = parse_media_playlist(&text, &url)?;
+    if segments.is_empty() {
+        bail!("no segments in HLS playlist {manifest_url}");
+    }
+    let part = {
+        let mut s = dest.as_os_str().to_owned();
+        s.push(".part");
+        PathBuf::from(s)
+    };
+    let mut file = tokio::fs::File::create(&part)
+        .await
+        .with_context(|| format!("creating {}", part.display()))?;
+    let total = segments.len() as u64;
+    let pb = make_progress(
+        Some(total),
+        &format!("[download] {}", dest.display()),
+        opts.no_progress || opts.quiet,
+    );
+    let mut written: u64 = 0;
+    for seg in &segments {
+        if let Some(init) = &seg.init_url {
+            let data = fetch_bytes(client, init, headers, cookie, opts.fragment_retries).await?;
+            file.write_all(&data).await?;
+            written += data.len() as u64;
+        }
+        let data = fetch_bytes(client, &seg.url, headers, cookie, opts.fragment_retries).await?;
+        file.write_all(&data).await?;
+        written += data.len() as u64;
+        pb.inc(1);
+    }
+    file.flush().await?;
+    drop(file);
+    pb.finish_and_clear();
+    tokio::fs::rename(&part, dest)
+        .await
+        .with_context(|| format!("renaming {} -> {}", part.display(), dest.display()))?;
+    Ok(written)
+}
+
+/// Assemble storyboard sprite images into a simple `.mhtml` file.
+pub async fn download_mhtml(
+    client: &reqwest::Client,
+    fragment_urls: &[String],
+    dest: &Path,
+    opts: &DownloadOpts,
+) -> Result<u64> {
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await.ok();
+        }
+    }
+    let mut out = String::from(
+        "MIME-Version: 1.0\nContent-Type: multipart/related; boundary=\"yt-dlp-rs-storyboard\"\n\n",
+    );
+    let mut written = out.len() as u64;
+    let mut file = tokio::fs::File::create(dest).await?;
+    file.write_all(out.as_bytes()).await?;
+    for (i, fu) in fragment_urls.iter().enumerate() {
+        let data = fetch_bytes(
+            client,
+            fu,
+            &opts.headers,
+            opts.cookie_header.as_deref(),
+            opts.fragment_retries,
+        )
+        .await?;
+        let header = format!(
+            "--yt-dlp-rs-storyboard\nContent-Type: image/jpeg\nContent-Location: {}\nContent-ID: <frame{}>\n\n",
+            fu, i
+        );
+        file.write_all(header.as_bytes()).await?;
+        written += header.len() as u64;
+        // raw jpeg bytes inside mhtml are not strictly valid multipart
+        // base64, but browsers/yt-dlp's own reader handles binary parts;
+        // keep it simple and lossless.
+        file.write_all(&data).await?;
+        written += data.len() as u64;
+        file.write_all(b"\n").await?;
+        written += 1;
+    }
+    file.write_all(b"--yt-dlp-rs-storyboard--\n").await?;
+    file.flush().await?;
+    Ok(written)
+}
+
+pub async fn read_at_least(path: &Path, n: usize) -> Result<Vec<u8>> {
+    let mut f = tokio::fs::File::open(path).await?;
+    let mut buf = vec![0u8; n];
+    let read = f.read(&mut buf).await?;
+    buf.truncate(read);
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_playlist_parsing() {
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nseg1.ts\n#EXTINF:5.0,\nseg2.ts\n#EXT-X-ENDLIST\n";
+        let segs = parse_media_playlist(text, "https://example.com/a/pl.m3u8").unwrap();
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].url, "https://example.com/a/seg1.ts");
+    }
+
+    #[test]
+    fn master_variant_pick() {
+        let text = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9000\nhigh.m3u8\n";
+        let v = pick_best_hls_variant(text, "https://e.com/m.m3u8").unwrap();
+        assert_eq!(v, "https://e.com/high.m3u8");
+    }
+}

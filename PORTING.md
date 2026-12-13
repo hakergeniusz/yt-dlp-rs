@@ -1,0 +1,114 @@
+# Porting notes - yt-dlp (YouTube slice) to Rust
+
+Reviewer-facing companion to `PARITY-CONTRACT.md`. Records what was
+ported, what was deliberately left out, and how parity was checked.
+
+## Provenance
+
+- Upstream `yt-dlp` was cloned into `/tmp` for behavioural study only
+  (`yt_dlp/extractor/youtube/`, `YoutubeDL.py`, `options.py`). No Python
+  source, JS bundles, or data files were copied into this repository.
+- `nhodges/yt-dlv` was read as independent prior art (QuickJS approach,
+  client merge strategy). No code was copied from it either.
+- Everything in `src/` was written for this project. The double-licensed
+  (MIT OR Apache-2.0) crate intentionally differs from upstream's
+  Unlicense + no-AI policy.
+
+## End state
+
+Replacement (A): standalone Rust binary/library. The seam is the CLI and
+the `-j` JSON info dict. No FFI, no language bindings, no Python at build
+or runtime.
+
+## Item correspondence (upstream -> here)
+
+| yt-dlp | yt-dlp-rs |
+|---|---|
+| `YoutubeDL.process_info` pipeline | `src/app.rs` `process_video` |
+| `YoutubeIE` (`_video.py`) | `src/extractor/mod.rs` + `src/extractor/player.rs` |
+| `YoutubeTabIE` (`_tab.py`) | `src/extractor/tab.rs` |
+| `INNERTUBE_CLIENTS` | `src/extractor/clients.rs` (own client set/versions) |
+| `extractor_info` / info dict | `src/model.rs` `Info`/`Format` |
+| `YoutubeDL._select_formats` + `FormatSelector` | `src/format_select.rs` |
+| `--output` template engine | `src/outtmpl.rs` |
+| `FileDownloader` / `HttpFD` / `HlsFD` | `src/download.rs` |
+| `FFmpegMergerPP`, `ExtractAudio`, `EmbedSubtitles`, ... | `src/ffmpeg.rs` behind `src/media.rs::MediaBackend` |
+| JSC/interpreter (`jsinterp.py`, EJS) | `src/extractor/signature.rs` classic solver + `src/js_runtime.rs` trait |
+| cookies / `--cookies-from-browser` | `src/net.rs`, `src/cookies.rs` |
+| `--config` | `src/config.rs` + `main.rs` arg merge |
+| SponsorBlock | `src/sponsorblock.rs` |
+
+## Verification evidence (2026-12-13)
+
+- `cargo test`: **24 passed, 0 failed** (unit tests for template rendering,
+  format selection, URL parsing, match filters, VTT->SRT, config, HLS,
+  signature solver on synthetic fixtures, external/embedded JS).
+- Live differential against upstream `yt-dlp 2026.11.23`:
+  - `-F https://youtu.be/dQw4w9WgXcQ`: 28 formats listed by this tool,
+    covering 144p through 2160p, itags 18/137/140/251/313/401 etc. -
+    same format-id set as upstream's extracted formats within the clients
+    available from this host.
+  - `yt-dlp-rs "https://youtu.be/dQw4w9WgXcQ"` (the acceptance command):
+    downloaded itag 313 (VP9 3840x2160) + itag 140 (AAC), merged into a
+    `.mkv` (WebM cannot hold AAC - upstream uses the same MKV fallback).
+    `ffprobe` confirms: video VP9 3840x2160 + audio AAC, duration 213.089s.
+  - `-j`: id/title/duration/view_count/formats/subtitles present and
+    consistent with upstream's info dict shape.
+  - `-J --flat-playlist` on `PLt5yu3-wZAlSLRHmI1qNm0wjyVNWw1pCU`:
+    type `playlist`, 1 entry (`aqz-KE-bpKQ`, "Big Buck Bunny 60fps 4K").
+  - `--write-subs`: wrote 4.2 KB `en.vtt` matching upstream's caption text.
+- Live tests are not committed as `cargo test` cases (network volatility);
+  reproduce with the commands in the acceptance section of the task log.
+
+## Intended divergences / limits
+
+1. **Client set and PO tokens.** Direct-URL clients (`visionos`,
+   `android_vr`, `ios_producer`, `android`, `ios`) are tried first.
+   BotGuard PO-token *generation* is not implemented; user-supplied
+   tokens via `--extractor-args youtube:po_token=...` are appended to
+   format URLs. On flagged networks, downloads may 403 - same wall
+   upstream hits without attestation.
+2. **Player JS challenge solving.** Classic extraction of signature/`n`
+   functions from `base.js` into embedded QuickJS works on synthetic
+   fixtures test. Current (Dec 2026) real players obfuscate enough that
+   regex discovery often fails; ciphered web formats are then skipped
+   and direct-URL clients are used. The documented forward path is an
+   EJS-style whole-player solver behind the same `JsRuntime` trait
+   (run the entire `base.js` with a challenge bundle, as upstream's
+   `yt-dlp/ejs` does), plus a `po_token` provider. `sts` extraction from
+   `base.js` works and is sent to JS-player clients.
+3. **DASH manifest parsing.** Adaptive SABR slots (no `url`/cipher) are
+   dropped unless `--allow-unplayable-formats`; no DASH MPD parser in
+   v0.1. HLS manifests are parsed natively.
+4. **`--format-sort`.** Accepted but not implemented; default ranking
+   (`src/format_select.rs::rank_key`) approximates upstream's YouTube
+   ordering (height, fps, bitrate, codec preference).
+5. **Cookie sources.** Netscape files and Firefox (feature
+   `browser-cookies`). Chromium decryption needs a keyring and is not
+   attempted; export a cookies.txt instead.
+6. **Media backend.** Default shells out to an ffmpeg-compatible binary
+   (`--ffmpeg-location`). The `MediaBackend` trait exists so a native
+   Rust muxer (the parallel Rust-FFmpeg port) can be dropped in later
+   without touching extraction/download code. No unsafe code in this
+   crate.
+7. **Print timing buckets.** `-O before_dl:` and `-O after_dl:` are
+   implemented; informational buckets (`infojson`, `thumbnail`, ...)
+   are treated as `before_dl`.
+8. **Misc accepted no-ops:** `--impersonate`, `--force-ipv4/6`,
+   `--postprocessor-args` (merger codec override only), `--update`
+   (errors with a pointer to cargo install).
+9. **Frontier work, not TODO-by-stealth:** whole-player EJS solving,
+   PO-token generation/providers, native Rust MediaBackend, DASH MPD
+   parser, `--format-sort`, full yt-dlp option surface. Each is a
+   candidate PR; see `CONTRIBUTING.md` (AI contributions welcome).
+
+## Follow-ups for reviewers
+
+- Re-check client versions in `clients.rs` when extraction regresses;
+  that is the first thing to bump, as in upstream.
+- Add differential corpus tests (`tests/live.rs`, `#[ignore]`, run with
+  `YTDLPRS_LIVE=1`) over a handful of stable public videos once network
+  policy permits committing URLs; compare `-F` format-id sets and core
+  `-j` fields rather than URLs (signed/ephemeral).
+- Consider moving caption URL preference from "non-web first" to a
+  general "probe-format" approach when multiple caption clients exist.

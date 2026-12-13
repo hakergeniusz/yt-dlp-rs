@@ -1,0 +1,16 @@
+/target
+*.part
+*.ytdl
+*.info.json
+*.description
+*.en.vtt
+*.live_chat.json
+.DS_Store
+# secrets - never commit
+.env
+.env.*
+*.key
+*.pem
+*.secret
+cookies.txt
+cookies*.txt
