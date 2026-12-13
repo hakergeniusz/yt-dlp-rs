@@ -15,6 +15,10 @@ pub struct DownloadOpts {
     pub continue_download: bool,
     pub retries: usize,
     pub fragment_retries: usize,
+    /// Number of parallel ranged requests used for large direct HTTP files.
+    /// Server must advertise `Accept-Ranges: bytes`; otherwise we fall back
+    /// to a single stream. 1 disables parallelism.
+    pub concurrent_fragments: usize,
     pub rate_limit_bps: Option<u64>,
     pub no_progress: bool,
     pub quiet: bool,
@@ -28,6 +32,7 @@ impl Default for DownloadOpts {
             continue_download: true,
             retries: 3,
             fragment_retries: 3,
+            concurrent_fragments: 8,
             rate_limit_bps: None,
             no_progress: false,
             quiet: false,
@@ -112,6 +117,21 @@ async fn download_http_once(
             resume_from = meta.len();
         }
     }
+    // Large direct files are split into parallel ranged requests. Some
+    // googlevideo hosts heavily throttle a single connection; yt-dlp's HLS
+    // fragments get around this by downloading many small pieces at once,
+    // and parallel HTTP ranges achieve the same effect here without
+    // needing a manifest.
+    if resume_from == 0 && opts.concurrent_fragments > 1 && opts.rate_limit_bps.is_none() {
+        if let Some(total) =
+            probe_total(client, url, &opts.headers, opts.cookie_header.as_deref()).await
+        {
+            if total > 4 * 1024 * 1024 {
+                return download_http_parallel(client, url, dest, part, opts, total).await;
+            }
+        }
+    }
+
     let mut req = client.get(url);
     for (k, v) in &opts.headers {
         req = req.header(k.as_str(), v.as_str());
@@ -206,6 +226,162 @@ fn parse_content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64
     } else {
         total.parse().ok()
     }
+}
+
+/// Ask the server for the total size and range support with a tiny GET.
+async fn probe_total(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    cookie: Option<&str>,
+) -> Option<u64> {
+    let mut req = client.get(url).header("Range", "bytes=0-0");
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(c) = cookie {
+        req = req.header("Cookie", c);
+    }
+    let resp = req.send().await.ok()?;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return None;
+    }
+    let accept = resp
+        .headers()
+        .get("accept-ranges")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !accept.to_ascii_lowercase().contains("bytes") {
+        return None;
+    }
+    parse_content_range_total(resp.headers())
+}
+
+/// Download one byte range to its own temp file, with retries.
+async fn download_range_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    start: u64,
+    end: u64,
+    path: &Path,
+    opts: &DownloadOpts,
+    pb: &ProgressBar,
+) -> Result<u64> {
+    let mut attempt = 0usize;
+    loop {
+        attempt += 1;
+        let mut req = client
+            .get(url)
+            .header("Range", format!("bytes={start}-{end}"));
+        for (k, v) in &opts.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(c) = &opts.cookie_header {
+            req = req.header("Cookie", c.as_str());
+        }
+        let result = async {
+            let resp = req.send().await.context("range request")?;
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                bail!("server ignored Range (status {})", resp.status().as_u16());
+            }
+            let mut file = tokio::fs::File::create(path).await?;
+            let mut stream = resp.bytes_stream();
+            let mut written = 0u64;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.context("reading range stream")?;
+                file.write_all(&chunk).await?;
+                written += chunk.len() as u64;
+                pb.inc(chunk.len() as u64);
+            }
+            file.flush().await?;
+            Ok::<u64, anyhow::Error>(written)
+        }
+        .await;
+        match result {
+            Ok(n) => return Ok(n),
+            Err(e) => {
+                if attempt > opts.fragment_retries {
+                    return Err(e);
+                }
+                tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
+            }
+        }
+    }
+}
+
+/// Download a large direct file via N parallel ranged GETs, then assemble
+/// the chunks into `.part` and atomically rename it to `dest`.
+async fn download_http_parallel(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    part: &Path,
+    opts: &DownloadOpts,
+    total: u64,
+) -> Result<u64> {
+    let workers = opts.concurrent_fragments.clamp(1, 16);
+    let chunk_size = total.div_ceil(workers as u64);
+    let mut ranges = Vec::with_capacity(workers);
+    for i in 0..workers {
+        let start = i as u64 * chunk_size;
+        if start >= total {
+            break;
+        }
+        let end = (start + chunk_size - 1).min(total - 1);
+        ranges.push((i, start, end));
+    }
+    let pb = make_progress(
+        Some(total),
+        &format!("[download] {}", dest.display()),
+        opts.no_progress || opts.quiet,
+    );
+    let chunk_paths: Vec<PathBuf> = ranges
+        .iter()
+        .map(|(i, _, _)| with_suffix(part, &format!(".chunk{i}")))
+        .collect();
+
+    let tasks = futures_util::stream::iter(ranges.iter().copied().zip(chunk_paths.iter().cloned()))
+        .then(|((i, start, end), chunk_path)| {
+            let task_pb = pb.clone();
+            async move {
+                let _ = i;
+                download_range_to_file(client, url, start, end, &chunk_path, opts, &task_pb).await
+            }
+        });
+    let results: Vec<Result<u64>> = tasks.collect().await;
+    let mut written = 0u64;
+    for r in &results {
+        match r {
+            Ok(n) => written += *n,
+            Err(e) => {
+                for p in &chunk_paths {
+                    let _ = tokio::fs::remove_file(p).await;
+                }
+                return Err(anyhow::anyhow!("parallel download failed: {e}"));
+            }
+        }
+    }
+    // Assemble in order.
+    let mut out = tokio::fs::File::create(part).await?;
+    for p in &chunk_paths {
+        let mut inp = tokio::fs::File::open(p).await?;
+        tokio::io::copy(&mut inp, &mut out).await?;
+        let _ = tokio::fs::remove_file(p).await;
+    }
+    out.flush().await?;
+    drop(out);
+    pb.finish_and_clear();
+    if written != total {
+        bail!("parallel download got {written} of {total} bytes");
+    }
+    tokio::fs::rename(part, dest).await?;
+    Ok(written)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
 }
 
 /// Download a small/medium resource fully into memory (thumbnails, subs).

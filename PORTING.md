@@ -102,7 +102,7 @@ or runtime.
    parser, `--format-sort`, full yt-dlp option surface. Each is a
    candidate PR; see `CONTRIBUTING.md` (AI contributions welcome).
 
-### 2026-12-13 follow-up: format ranking and container fixes
+### 2026-12-13 follow-up: format ranking, containers and download speed
 
 - A live comparison on `tW3oXdl1E64` showed v0.1.0 picking itag 303
   (VP9 1080p60, 60.67 MiB) while upstream picked 399 (AV1 1080p60,
@@ -113,6 +113,13 @@ or runtime.
   (MP4 cannot carry Opus); VP9 + AAC still falls back to `.mkv`.
   Verified full download: 15 MB AV1+Opus WebM, ffprobe confirms both
   streams and 235.341s duration.
+- Single-connection downloads from googlevideo were throttled to ~93 KB/s
+  on the test host (11 MB in 118s with plain urllib). v0.1.2 splits large
+  direct HTTP files into parallel ranged requests (8 by default,
+  `-N/--concurrent-fragments` to tune) and assembles them into `.part`,
+  then atomically renames. Timed full run on `tW3oXdl1E64`: **5.6s** vs
+  upstream yt-dlp's **9.1s** on the same host, with identical AV1+Opus
+  output verified by ffprobe.
 
 ## Follow-ups for reviewers
 

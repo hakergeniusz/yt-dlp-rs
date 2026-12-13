@@ -197,6 +197,12 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         continue_download: !opts.no_continue && !opts.force_overwrites,
         retries,
         fragment_retries,
+        concurrent_fragments: opts
+            .concurrent_fragments
+            .as_deref()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(8)
+            .max(1),
         rate_limit_bps: opts.limit_rate.as_deref().and_then(parse_bytes),
         no_progress: opts.no_progress || quiet,
         quiet,
