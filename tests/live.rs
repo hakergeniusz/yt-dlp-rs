@@ -54,7 +54,7 @@ fn info_dict_core_fields() {
     let info: serde_json::Value = serde_json::from_str(json.trim()).expect("valid info JSON");
     assert_eq!(info["id"], "dQw4w9WgXcQ");
     assert_eq!(info["duration"], 213.0);
-    assert_eq!(info["view_count"].as_i64().unwrap() > 1_000_000_000, true);
+    assert!(info["view_count"].as_i64().unwrap() > 1_000_000_000);
     assert!(info["title"]
         .as_str()
         .unwrap()

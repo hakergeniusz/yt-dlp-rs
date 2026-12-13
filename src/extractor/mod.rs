@@ -303,7 +303,7 @@ impl Extractor {
                 };
                 if want_playlist {
                     let pid = playlist_id.unwrap();
-                    let mut pl = tab::extract_playlist(self, &pid).await?;
+                    let pl = tab::extract_playlist(self, &pid).await?;
                     if let Some(_idx) = playlist_index {
                         // index is informational for full entries; flat
                         // entries get playlist_index assigned in cli layer.
@@ -472,7 +472,7 @@ impl Extractor {
 
         // 4) formats, merged by format_id preferring higher-priority client.
         let mut by_id: BTreeMap<String, Format> = BTreeMap::new();
-        let mut add_formats = |new_fmts: Vec<Format>, by_id: &mut BTreeMap<String, Format>| {
+        let add_formats = |new_fmts: Vec<Format>, by_id: &mut BTreeMap<String, Format>| {
             for f in new_fmts {
                 let replace = match by_id.get(&f.format_id) {
                     None => true,
@@ -567,7 +567,7 @@ impl Extractor {
                 }
             }
         }
-        formats.sort_by_key(|f| crate::format_select::rank_key(f));
+        formats.sort_by_key(crate::format_select::rank_key);
         info.formats = formats;
 
         // 5) captions: union across responses, watch page first.
@@ -842,6 +842,7 @@ pub fn parse_like_count(html: &str) -> Option<i64> {
 
 pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Format>> {
     let mut out = Vec::new();
+    let itag_re = Regex::new(r"/itag/(\d+)/").unwrap();
     let mut pending: Option<BTreeMap<String, String>> = None;
     for line in manifest.lines() {
         let line = line.trim();
@@ -885,19 +886,17 @@ pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Form
                         if vc == "none" {
                             vc = c.to_string();
                         }
-                    } else if c.starts_with("mp4a")
+                    } else if (c.starts_with("mp4a")
                         || c.starts_with("opus")
                         || c.starts_with("ac-3")
-                        || c.starts_with("ec-3")
+                        || c.starts_with("ec-3"))
+                        && ac == "none"
                     {
-                        if ac == "none" {
-                            ac = c.to_string();
-                        }
+                        ac = c.to_string();
                     }
                 }
-                let itag = Regex::new(r"/itag/(\d+)/")
-                    .ok()
-                    .and_then(|re| re.captures(&variant_url))
+                let itag = itag_re
+                    .captures(&variant_url)
                     .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
                     .unwrap_or_else(|| format!("hls{}", out.len()));
                 let ext = if vc.starts_with("avc") || ac.starts_with("mp4a") {

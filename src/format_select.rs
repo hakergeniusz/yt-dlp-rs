@@ -255,7 +255,7 @@ fn codec_prio(codec: &str) -> i64 {
     }
 }
 
-fn field_str<'a>(f: &'a Format, field: &str) -> Option<String> {
+fn field_str(f: &Format, field: &str) -> Option<String> {
     let s = match field {
         "format_id" => f.format_id.clone(),
         "ext" => f.ext.clone(),
@@ -273,7 +273,7 @@ fn field_str<'a>(f: &'a Format, field: &str) -> Option<String> {
 }
 
 fn field_num(f: &Format, field: &str) -> Option<f64> {
-    let v = match field {
+    match field {
         "height" => f.height.map(|x| x as f64),
         "width" => f.width.map(|x| x as f64),
         "fps" => f.fps,
@@ -289,9 +289,8 @@ fn field_num(f: &Format, field: &str) -> Option<f64> {
         "audio_channels" => f.audio_channels.map(|x| x as f64),
         "rows" => f.rows.map(|x| x as f64),
         "columns" => f.columns.map(|x| x as f64),
-        _ => return None,
-    };
-    v
+        _ => None,
+    }
 }
 
 fn filter_matches(f: &Format, fl: &Filter) -> bool {

@@ -462,7 +462,7 @@ pub fn merge_output_ext(parts_exts: &[String], preferred: Option<&str>) -> Strin
         }
     }
     let exts: Vec<&str> = parts_exts.iter().map(|s| s.as_str()).collect();
-    let has = |e: &str| exts.iter().any(|x| *x == e);
+    let has = |e: &str| exts.contains(&e);
     if exts.len() >= 2 {
         if has("mp4") && exts.iter().all(|e| matches!(*e, "mp4" | "m4a")) {
             return "mp4".to_string();

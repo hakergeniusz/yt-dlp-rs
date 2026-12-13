@@ -83,6 +83,7 @@ pub fn parse_streaming_formats(
     out
 }
 
+#[allow(clippy::needless_option_as_deref, clippy::option_as_ref_deref)]
 fn parse_one_format(
     f: &Value,
     client: &Client,
@@ -142,7 +143,6 @@ fn parse_one_format(
             }
         }
     }
-    let mut url = url;
     if url.is_none() && !allow_no_url {
         return None;
     }

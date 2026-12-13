@@ -281,7 +281,7 @@ pub fn sanitize_filename(name: &str, restrict: bool) -> String {
         s.pop();
     }
     if s.is_empty() || s == "." || s == ".." {
-        s.push_str("_");
+        s.push('_');
     }
     s
 }
@@ -289,7 +289,7 @@ pub fn sanitize_filename(name: &str, restrict: bool) -> String {
 pub fn trim_filename(name: &str, max_chars: Option<usize>) -> String {
     match max_chars {
         None => name.to_string(),
-        Some(max) if max == 0 => name.to_string(),
+        Some(0) => name.to_string(),
         Some(max) => {
             if name.chars().count() <= max {
                 name.to_string()

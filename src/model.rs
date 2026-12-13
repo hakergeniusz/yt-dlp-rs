@@ -185,6 +185,7 @@ pub struct SubtitleFormat {
 
 /// One selected download unit: a single format, or several formats to merge.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum SelectedFormat {
     Single(Format),
     Merged(Vec<Format>),

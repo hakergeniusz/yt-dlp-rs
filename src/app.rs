@@ -35,7 +35,6 @@ struct App {
     http: reqwest::Client,
     download_opts: DownloadOpts,
     simulate: bool,
-    ignore_errors: bool,
     abort_on_error: bool,
     quiet: bool,
     no_warnings: bool,
@@ -232,14 +231,13 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         .clone()
         .unwrap_or_else(|| "NA".to_string());
     let abort_on_error = opts.abort_on_error;
-    let ignore_errors = opts.ignore_errors;
+    let _ = opts.ignore_errors;
     let mut app = App {
         opts,
         extractor,
         http,
         download_opts,
         simulate,
-        ignore_errors,
         abort_on_error,
         quiet,
         no_warnings,
@@ -322,10 +320,7 @@ fn resolve_simulate(opts: &Opts) -> bool {
         .iter()
         .chain(opts.print_to_file.iter().step_by(2))
         .any(|s| matches!(parse_print_spec(s).0, PrintWhen::AfterDl));
-    if (!opts.print.is_empty() || !opts.print_to_file.is_empty()) && !has_late_print {
-        return true;
-    }
-    false
+    (!opts.print.is_empty() || !opts.print_to_file.is_empty()) && !has_late_print
 }
 
 fn parse_retries(s: Option<&str>) -> Option<usize> {
@@ -548,9 +543,10 @@ impl App {
             }
             let full = if let Some(fi) = pre.remove(&entry.id) {
                 fi
-            } else if entry.is_flat && self.opts.flat_playlist && self.simulate {
-                entry.clone()
-            } else if entry.is_flat && self.opts.flat_playlist && self.opts.dump_json {
+            } else if entry.is_flat
+                && self.opts.flat_playlist
+                && (self.simulate || self.opts.dump_json)
+            {
                 entry.clone()
             } else {
                 match self.full_entry(&entry, &playlist).await {
@@ -850,7 +846,7 @@ impl App {
         for raw in self.opts.print.clone() {
             let (when, tmpl) = parse_print_spec(&raw);
             let is_after = matches!(when, PrintWhen::AfterDl);
-            match (stage.clone(), is_after) {
+            match (stage, is_after) {
                 (PrintStage::Before, false) => specs.push((tmpl, None)),
                 (PrintStage::AfterDl, true) => specs.push((tmpl, None)),
                 _ => {}
@@ -863,7 +859,7 @@ impl App {
             }
             let (when, tmpl) = parse_print_spec(&pair[0]);
             let is_after = matches!(when, PrintWhen::AfterDl);
-            match (stage.clone(), is_after) {
+            match (stage, is_after) {
                 (PrintStage::Before, false) => specs.push((tmpl, Some(pair[1].clone()))),
                 (PrintStage::AfterDl, true) => specs.push((tmpl, Some(pair[1].clone()))),
                 _ => {}
@@ -893,10 +889,10 @@ impl App {
         let patterns = sub_lang_patterns(&self.opts.sub_langs);
         let prefs = sub_format_prefs(&self.opts.sub_format);
         if want_manual {
-            collect_subs(&info.subtitles, &patterns, &prefs, false, &mut out);
+            collect_subs(&info.subtitles, &patterns, &prefs, &mut out);
         }
         if want_auto {
-            collect_subs(&info.automatic_captions, &patterns, &prefs, true, &mut out);
+            collect_subs(&info.automatic_captions, &patterns, &prefs, &mut out);
         }
         out
     }
@@ -939,15 +935,12 @@ impl App {
                     let final_bytes = self
                         .maybe_convert_thumbnail(&bytes, &ext, Some(&thumb_path))
                         .await;
-                    match final_bytes {
-                        Some(b) => {
-                            let _ = self.write_file(&thumb_path, &b, "thumbnail").await;
-                            self.info(&format!(
-                                "[info] Writing video thumbnail to: {}",
-                                thumb_path.display()
-                            ));
-                        }
-                        None => {}
+                    if let Some(b) = final_bytes {
+                        let _ = self.write_file(&thumb_path, &b, "thumbnail").await;
+                        self.info(&format!(
+                            "[info] Writing video thumbnail to: {}",
+                            thumb_path.display()
+                        ));
                     }
                 }
                 Ok(None) => {}
@@ -1614,7 +1607,6 @@ enum PrintStage {
 struct SelectedSub {
     lang: String,
     format: SubtitleFormat,
-    automatic: bool,
 }
 
 async fn append_line_to_file(path: &Path, line: &str) -> Result<()> {
@@ -1776,7 +1768,6 @@ fn collect_subs(
     map: &crate::model::SubtitleMap,
     patterns: &[String],
     prefs: &[String],
-    automatic: bool,
     out: &mut Vec<SelectedSub>,
 ) {
     let includes_all = patterns.iter().any(|p| p == "all");
@@ -1798,7 +1789,6 @@ fn collect_subs(
             out.push(SelectedSub {
                 lang: lang.clone(),
                 format: fmt.clone(),
-                automatic,
             });
         }
     }
@@ -2212,7 +2202,7 @@ fn field_cmp(v: &Option<Value>, target: &str, op: &str) -> bool {
 fn print_format_table(info: &Info) {
     println!("[info] Available formats for {}:", info.id);
     println!(
-        "{:<8} {:<6} {:<12} {:<5}| {:<10} {:<8}| {:<14} {:<8} {:<14} {:<8} {:<6} {:<10}| {}",
+        "{:<8} {:<6} {:<12} {:<5}| {:<10} {:<8}| {:<14} {:<8} {:<14} {:<8} {:<6} {:<10}| FORMAT NOTE",
         "ID",
         "EXT",
         "RESOLUTION",
@@ -2225,15 +2215,15 @@ fn print_format_table(info: &Info) {
         "ABR",
         "ASR",
         "PROTO",
-        "FORMAT NOTE"
     );
     let mut fmts = info.formats.clone();
-    fmts.sort_by_key(|f| format_select::rank_key(f));
+    fmts.sort_by_key(format_select::rank_key);
     for f in &fmts {
         let filesize = match f.filesize.or(f.filesize_approx) {
             Some(s) => human_size(s),
             None => "unknown".to_string(),
         };
+        let format_note = f.format_note.clone().unwrap_or_default();
         println!(
             "{:<8} {:<6} {:<12} {:<5}| {:<10} {:<8}| {:<14} {:<8} {:<14} {:<8} {:<6} {:<10}| {}",
             f.format_id,
@@ -2250,7 +2240,7 @@ fn print_format_table(info: &Info) {
             f.abr.map(|x| format!("{x:.0}k")).unwrap_or_default(),
             f.asr.map(|x| x.to_string()).unwrap_or_default(),
             f.protocol,
-            f.format_note.clone().unwrap_or_default(),
+            format_note,
         );
     }
 }
@@ -2288,7 +2278,7 @@ fn print_subs_table(info: &Info) {
 
 fn print_thumbnails_table(info: &Info) {
     println!("[info] Available thumbnails for {}:", info.id);
-    println!("{:<6} {:<14} {}", "ID", "RESOLUTION", "URL");
+    println!("{:<6} {:<14} URL", "ID", "RESOLUTION");
     for (i, t) in info.thumbnails.iter().enumerate() {
         println!(
             "{:<6} {:<14} {}",

@@ -436,7 +436,7 @@ pub async fn download_mhtml(
             tokio::fs::create_dir_all(parent).await.ok();
         }
     }
-    let mut out = String::from(
+    let out = String::from(
         "MIME-Version: 1.0\nContent-Type: multipart/related; boundary=\"yt-dlp-rs-storyboard\"\n\n",
     );
     let mut written = out.len() as u64;
