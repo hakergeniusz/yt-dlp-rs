@@ -407,8 +407,6 @@ pub(crate) const TEST_FIXTURE: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::js_runtime::QuickJsRuntime;
-
     #[test]
     fn finds_names() {
         assert_eq!(
@@ -423,8 +421,11 @@ mod tests {
     fn solves_sig_and_n() {
         let mut solver = PlayerSolver::from_base_js(TEST_FIXTURE);
         assert!(solver.has_sig() && solver.has_nsig());
-        let rt = QuickJsRuntime::new();
-        let out = solver.decrypt_signature(&rt, "abcdefghij").unwrap();
+        let rt = crate::js_runtime::pick_runtime(None);
+        if rt.name() == "none" {
+            return; // no JS runtime available in this build - not a logic failure
+        }
+        let out = solver.decrypt_signature(rt.as_ref(), "abcdefghij").unwrap();
         let mut a: Vec<char> = "abcdefghij".chars().collect();
         a.reverse();
         let n = a.len();
@@ -434,7 +435,7 @@ mod tests {
         a.swap(0, 21 % n2);
         let expected: String = a.into_iter().collect();
         assert_eq!(out, expected);
-        assert_eq!(solver.decrypt_n(&rt, "wxyz").unwrap(), "1zyxw0");
+        assert_eq!(solver.decrypt_n(rt.as_ref(), "wxyz").unwrap(), "1zyxw0");
     }
 
     #[test]

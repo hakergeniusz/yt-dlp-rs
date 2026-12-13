@@ -6,7 +6,9 @@
 //! seam small - an EJS-style whole-player provider can slot in behind the
 //! same trait later (see PORTING.md).
 
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(feature = "quickjs")]
+use anyhow::anyhow;
+use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -138,7 +140,9 @@ impl JsRuntime for ExternalRuntime {
         );
         let _ = wrapped;
         let mut tmp = std::env::temp_dir();
-        tmp.push(format!("yt-dlp-rs-js-{}.js", std::process::id()));
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tmp.push(format!("yt-dlp-rs-js-{}-{}.js", std::process::id(), seq));
         {
             let mut f = std::fs::File::create(&tmp)
                 .with_context(|| format!("creating JS temp script {}", tmp.display()))?;

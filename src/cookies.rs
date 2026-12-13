@@ -6,7 +6,9 @@
 
 use crate::net::CookieJar;
 use anyhow::{bail, Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "browser-cookies")]
+use std::path::PathBuf;
 
 pub async fn load_cookies_file(path: &Path) -> Result<CookieJar> {
     let text = tokio::fs::read_to_string(path)
@@ -49,6 +51,7 @@ fn parse_browser_spec(spec: &str) -> (String, Option<String>) {
     }
 }
 
+#[cfg(feature = "browser-cookies")]
 fn firefox_profile_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
