@@ -5,6 +5,7 @@
 //! selection, templating and postprocessing code are shared unchanged.
 
 pub mod bluesky;
+pub mod dailymotion;
 pub mod instagram;
 pub mod mastodon;
 pub mod pinterest;
@@ -27,6 +28,7 @@ pub enum Site {
     Vimeo,
     Mastodon,
     Twitch,
+    Dailymotion,
     YouTube,
 }
 
@@ -69,6 +71,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "vimeo.com" || host.ends_with(".vimeo.com") {
         return Site::Vimeo;
+    }
+    if host == "dailymotion.com" || host.ends_with(".dailymotion.com") || host == "dai.ly" {
+        return Site::Dailymotion;
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;

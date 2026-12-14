@@ -476,6 +476,7 @@ impl App {
                 crate::extractor::sites::Site::Vimeo => "vimeo",
                 crate::extractor::sites::Site::Mastodon => "mastodon",
                 crate::extractor::sites::Site::Twitch => "twitch",
+                crate::extractor::sites::Site::Dailymotion => "dailymotion",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");
