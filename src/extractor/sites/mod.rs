@@ -6,6 +6,7 @@
 
 pub mod archiveorg;
 pub mod bandcamp;
+pub mod bilibili;
 pub mod bluesky;
 pub mod dailymotion;
 pub mod instagram;
@@ -47,6 +48,7 @@ pub enum Site {
     Snapchat,
     Telegram,
     Tumblr,
+    Bilibili,
     YouTube,
 }
 
@@ -101,6 +103,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if bilibili::is_bilibili_host(&host) {
+        return Site::Bilibili;
     }
     if tumblr::is_tumblr_host(&host) {
         return Site::Tumblr;
