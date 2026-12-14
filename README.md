@@ -1,6 +1,6 @@
 # yt-dlp-rs
 
-A **standalone** media downloader in Rust, in the spirit of yt-dlp, for YouTube, Twitter/X, Reddit, Instagram, Pinterest, Bluesky, TikTok, Vimeo, Mastodon, Twitch, Dailymotion and SoundCloud. No Python, no yt-dlp binary, no runtime dependency on it. Dual-licensed **MIT OR Apache-2.0**.
+A **standalone** media downloader in Rust, in the spirit of yt-dlp, for YouTube, Twitter/X, Reddit, Instagram, Pinterest, Bluesky, TikTok, Vimeo, Mastodon, Twitch, Dailymotion, SoundCloud, Bandcamp, PeerTube, Internet Archive, Wikimedia Commons, Kick, Snapchat, Telegram, Tumblr, Bilibili, Rumble, NicoNico, Audius and Mixcloud. No Python, no yt-dlp binary, no runtime dependency on it. Dual-licensed **MIT OR Apache-2.0**.
 
 > Contributors welcome: humans **and AI agents**. See [CONTRIBUTING.md](CONTRIBUTING.md) - unlike upstream yt-dlp, AI-assisted contributions are explicitly allowed here (with disclosure and tests).
 
