@@ -14,6 +14,7 @@ pub mod mastodon;
 pub mod peertube;
 pub mod pinterest;
 pub mod reddit;
+pub mod snapchat;
 pub mod soundcloud;
 pub mod tiktok;
 pub mod twitch;
@@ -41,6 +42,7 @@ pub enum Site {
     ArchiveOrg,
     Wikimedia,
     Kick,
+    Snapchat,
     YouTube,
 }
 
@@ -95,6 +97,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if snapchat::is_snapchat_host(&host) {
+        return Site::Snapchat;
     }
     if host == "kick.com" || host.ends_with(".kick.com") {
         return Site::Kick;

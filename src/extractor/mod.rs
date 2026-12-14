@@ -317,6 +317,7 @@ impl Extractor {
             sites::Site::ArchiveOrg => return sites::archiveorg::extract(self, raw_url).await,
             sites::Site::Wikimedia => return sites::wikimedia::extract(self, raw_url).await,
             sites::Site::Kick => return sites::kick::extract(self, raw_url).await,
+            sites::Site::Snapchat => return sites::snapchat::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {
