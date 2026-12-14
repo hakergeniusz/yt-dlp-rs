@@ -136,6 +136,13 @@ or runtime.
 - SoundCloud: api-v2 resolve + client_id discovery; broken abr_sq transcoding is skipped with a warning. Verified full AAC track.
 - TikTok needs session cookies + Referer (reqwest cookie store enabled); Bluesky playlist segments are TS with muxed audio marked when no audio rendition exists.
 
+### Bandcamp/PeerTube follow-up (2026-12-14)
+
+- Bandcamp: module written by a subagent, integrated and fixed here (data-tralbum-collect-info false match). Verified track MP3 download and album playlist.
+- PeerTube: any-instance API; direct files preferred over HLS per height. Verified on video.blender.org and framatube.org.
+- Dailymotion manifest CDN rejects rustls fingerprints: master fetch falls back to curl when available (segment hosts accept our client).
+- TikTok needs page-session cookies (reqwest cookie store) plus Referer.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
