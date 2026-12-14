@@ -451,11 +451,7 @@ fn ext_for_mime(mime: &str, is_hls: bool) -> String {
         return "opus".to_string();
     }
     if mime.contains("mp4") || mime.contains("aac") {
-        return if is_hls {
-            "m4a".to_string()
-        } else {
-            "m4a".to_string()
-        };
+        return "m4a".to_string();
     }
     "m4a".to_string()
 }
