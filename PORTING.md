@@ -129,6 +129,13 @@ or runtime.
 - Reddit via public JSON endpoints plus DASH MPD parsing (separate video/audio representations merged by the normal pipeline). Anonymous requests are IP-blocked on the development host (403, and upstream fails there too); with logged-in Chrome cookies it works here - verified merged H264+AAC download, where upstream reported an IP API block.
 - Fixed a real bug found while testing: absolute output templates lost their leading slash during sanitization. Regression-tested.
 
+### Twitch/Dailymotion/SoundCloud follow-up (2026-12-14)
+
+- Twitch: VODs/clips/live via GraphQL persisted queries + Usher HLS. Verified clip (1080p H264+AAC) and VOD format listing; full VOD download uses existing HLS path.
+- Dailymotion: player metadata endpoint; master playlist fetch falls back to curl because cdndirector rejects rustls fingerprints (segment hosts accept our client). Verified H264+AAC.
+- SoundCloud: api-v2 resolve + client_id discovery; broken abr_sq transcoding is skipped with a warning. Verified full AAC track.
+- TikTok needs session cookies + Referer (reqwest cookie store enabled); Bluesky playlist segments are TS with muxed audio marked when no audio rendition exists.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
