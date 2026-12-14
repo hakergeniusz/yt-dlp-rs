@@ -48,6 +48,8 @@ futures-util = "0.3"
 clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
 percent-encoding = "2"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
 url = "2"
 rquickjs = { version = "0.9", optional = true }
 rusqlite = { version = "0.32", optional = true, features = ["bundled"] }

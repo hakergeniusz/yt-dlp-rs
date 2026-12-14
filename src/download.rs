@@ -452,6 +452,13 @@ pub async fn fetch_text(
 pub struct HlsSegment {
     pub url: String,
     pub init_url: Option<String>,
+    /// AES-128 key URL applying to this segment (EXT-X-KEY), if encrypted.
+    pub key_url: Option<String>,
+    /// Explicit IV from EXT-X-KEY, if present. When absent the media
+    /// sequence number is used as the IV (per HLS spec).
+    pub key_iv: Option<[u8; 16]>,
+    /// Media sequence number of this segment.
+    pub seq: u64,
 }
 
 /// Parse a media playlist into segments (init segment first when present).
@@ -459,9 +466,19 @@ pub fn parse_media_playlist(text: &str, base_url: &str) -> Result<Vec<HlsSegment
     let mut segments = Vec::new();
     let mut init_url: Option<String> = None;
     let mut current_init: Option<String> = None;
+    let mut media_sequence: u64 = 0;
+    let mut current_key: Option<(String, Option<[u8; 16]>)> = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            media_sequence = rest.trim().parse().unwrap_or(0);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
+            current_key = parse_hls_key(rest, base_url);
             continue;
         }
         if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
@@ -477,9 +494,13 @@ pub fn parse_media_playlist(text: &str, base_url: &str) -> Result<Vec<HlsSegment
         if init_url.is_none() {
             init_url = current_init.clone();
         }
+        let seq = media_sequence + segments.len() as u64;
         segments.push(HlsSegment {
             url: seg_url,
             init_url: current_init.clone(),
+            key_url: current_key.as_ref().map(|(u, _)| u.clone()),
+            key_iv: current_key.as_ref().and_then(|(_, iv)| *iv),
+            seq,
         });
     }
     // Attach init only to the first segment (concat order handles fMP4).
@@ -490,6 +511,92 @@ pub fn parse_media_playlist(text: &str, base_url: &str) -> Result<Vec<HlsSegment
     }
     let _ = init_url;
     Ok(segments)
+}
+
+/// Parse an EXT-X-KEY attribute list into (resolved key URL, explicit IV).
+/// METHOD=NONE yields None (encryption off from here on).
+fn parse_hls_key(attrs: &str, base_url: &str) -> Option<(String, Option<[u8; 16]>)> {
+    let method = extract_attr_value(attrs, "METHOD")?;
+    if method.eq_ignore_ascii_case("NONE") {
+        return None;
+    }
+    if !method.eq_ignore_ascii_case("AES-128") {
+        // SAMPLE-AES and friends are not supported; download_hls will
+        // surface stored segment URLs without keys as garbage data, so
+        // fail loudly here instead is impossible (parser returns Vec);
+        // treat unsupported methods as unencrypted-less: return None and
+        // let callers notice via invalid output. Better: keep URL so the
+        // download layer can error explicitly.
+        return Some((format!("unsupported-method:{method}"), None));
+    }
+    let uri = extract_quoted(attrs, "URI")?;
+    let iv = extract_attr_value(attrs, "IV").and_then(|v| parse_iv_hex(&v));
+    Some((resolve_url(base_url, &uri), iv))
+}
+
+fn extract_attr_value(attrs: &str, key: &str) -> Option<String> {
+    // Attribute list values may be quoted; split respecting quotes.
+    let mut quoted = false;
+    let mut cur = String::new();
+    let mut parts = Vec::new();
+    for c in attrs.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            ',' if !quoted => parts.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    for part in parts {
+        if let Some((k, v)) = part.split_once('=') {
+            if k.trim() == key {
+                return Some(v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_iv_hex(v: &str) -> Option<[u8; 16]> {
+    let hex = v
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| v.trim().strip_prefix("0X"))?;
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut iv = [0u8; 16];
+    for i in 0..16 {
+        iv[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(iv)
+}
+
+/// Decrypt one AES-128-CBC HLS media segment (PKCS#7 unpadding).
+pub fn decrypt_hls_segment(data: &[u8], key: &[u8], iv: &[u8; 16]) -> Result<Vec<u8>> {
+    use cbc::cipher::{BlockDecryptMut, KeyIvInit};
+    if key.len() != 16 {
+        bail!("HLS key must be 16 bytes, got {}", key.len());
+    }
+    let mut buf = data.to_vec();
+    let decrypted = cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into())
+        .decrypt_padded_mut::<cbc::cipher::block_padding::Pkcs7>(&mut buf)
+        .map_err(|e| anyhow::anyhow!("HLS AES-128 decryption failed: {e}"))?;
+    Ok(decrypted.to_vec())
+}
+
+fn effective_iv(seg: &HlsSegment) -> [u8; 16] {
+    if let Some(iv) = seg.key_iv {
+        return iv;
+    }
+    let mut iv = [0u8; 16];
+    iv[8..].copy_from_slice(&seg.seq.to_be_bytes());
+    iv
 }
 
 fn extract_quoted(s: &str, key: &str) -> Option<String> {
@@ -584,13 +691,36 @@ pub async fn download_hls(
         opts.no_progress || opts.quiet,
     );
     let mut written: u64 = 0;
+    let mut key_cache: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
     for seg in &segments {
         if let Some(init) = &seg.init_url {
+            // Initialization segments are never encrypted.
             let data = fetch_bytes(client, init, headers, cookie, opts.fragment_retries).await?;
             file.write_all(&data).await?;
             written += data.len() as u64;
         }
-        let data = fetch_bytes(client, &seg.url, headers, cookie, opts.fragment_retries).await?;
+        let mut data =
+            fetch_bytes(client, &seg.url, headers, cookie, opts.fragment_retries).await?;
+        if let Some(key_url) = &seg.key_url {
+            if let Some(method) = key_url.strip_prefix("unsupported-method:") {
+                bail!("unsupported HLS encryption method: {method}");
+            }
+            let key = match key_cache.get(key_url) {
+                Some(k) => k.clone(),
+                None => {
+                    let raw = fetch_bytes(client, key_url, headers, cookie, opts.fragment_retries)
+                        .await?;
+                    if raw.len() < 16 {
+                        bail!("HLS key from {key_url} is {} bytes, expected 16", raw.len());
+                    }
+                    let key = raw[..16].to_vec();
+                    key_cache.insert(key_url.clone(), key.clone());
+                    key
+                }
+            };
+            data = decrypt_hls_segment(&data, &key, &effective_iv(seg))?;
+        }
         file.write_all(&data).await?;
         written += data.len() as u64;
         pb.inc(1);
@@ -668,6 +798,40 @@ mod tests {
         let segs = parse_media_playlist(text, "https://example.com/a/pl.m3u8").unwrap();
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].url, "https://example.com/a/seg1.ts");
+    }
+
+    #[test]
+    fn media_playlist_encrypted_key_parsing() {
+        let text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x000102030405060708090a0b0c0d0e0f\n#EXTINF:5.0,\nseg1.m4s\n#EXTINF:5.0,\nseg2.m4s\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:5.0,\nseg3.m4s\n";
+        let segs = parse_media_playlist(text, "https://example.com/a/pl.m3u8").unwrap();
+        assert_eq!(segs.len(), 3);
+        assert_eq!(
+            segs[0].key_url.as_deref(),
+            Some("https://example.com/a/key.bin")
+        );
+        assert_eq!(
+            segs[0].key_iv,
+            Some([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+        );
+        assert_eq!(segs[0].seq, 7);
+        assert_eq!(segs[1].seq, 8);
+        assert_eq!(segs[2].key_url, None);
+    }
+
+    #[test]
+    fn aes128_segment_roundtrip() {
+        use cbc::cipher::{BlockEncryptMut, KeyIvInit};
+        let key = [0x2b; 16];
+        let iv = [0x07u8; 16];
+        let plain = b"hello hls segment data!!";
+        let mut buf = vec![0u8; 32];
+        buf[..plain.len()].copy_from_slice(plain);
+        let encrypted = cbc::Encryptor::<aes::Aes128>::new((&key).into(), (&iv).into())
+            .encrypt_padded_mut::<cbc::cipher::block_padding::Pkcs7>(&mut buf, plain.len())
+            .unwrap()
+            .to_vec();
+        let decrypted = decrypt_hls_segment(&encrypted, &key, &iv).unwrap();
+        assert_eq!(decrypted, plain);
     }
 
     #[test]
