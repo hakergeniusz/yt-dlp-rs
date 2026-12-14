@@ -10,6 +10,7 @@ pub mod mastodon;
 pub mod pinterest;
 pub mod reddit;
 pub mod tiktok;
+pub mod twitch;
 pub mod twitter;
 pub mod vimeo;
 
@@ -25,6 +26,7 @@ pub enum Site {
     TikTok,
     Vimeo,
     Mastodon,
+    Twitch,
     YouTube,
 }
 
@@ -67,6 +69,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "vimeo.com" || host.ends_with(".vimeo.com") {
         return Site::Vimeo;
+    }
+    if host == "twitch.tv" || host.ends_with(".twitch.tv") {
+        return Site::Twitch;
     }
     if mastodon::looks_like_mastodon(raw) {
         return Site::Mastodon;

@@ -309,6 +309,7 @@ impl Extractor {
             sites::Site::TikTok => return sites::tiktok::extract(self, raw_url).await,
             sites::Site::Vimeo => return sites::vimeo::extract(self, raw_url).await,
             sites::Site::Mastodon => return sites::mastodon::extract(self, raw_url).await,
+            sites::Site::Twitch => return sites::twitch::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {
