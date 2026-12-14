@@ -884,6 +884,26 @@ fn split_hls_attrs(s: &str) -> Vec<String> {
 pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Format>> {
     let mut out = Vec::new();
     let itag_re = Regex::new(r"/itag/(\d+)/").unwrap();
+    // Audio renditions declared via EXT-X-MEDIA (e.g. Twitter amplify):
+    // variants referencing them carry video-only segment playlists, so
+    // the rendition gets its own format for the merge pipeline.
+    let mut audio_groups: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    for line in manifest.lines() {
+        if let Some(attrs) = line.trim().strip_prefix("#EXT-X-MEDIA:") {
+            let mut map = BTreeMap::new();
+            for part in split_hls_attrs(attrs) {
+                if let Some((k, v)) = part.split_once('=') {
+                    map.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
+                }
+            }
+            if map.get("TYPE").map(|s| s.as_str()) == Some("AUDIO") {
+                if let (Some(group), Some(uri)) = (map.get("GROUP-ID"), map.get("URI")) {
+                    audio_groups.insert(group.clone(), (uri.clone(), map.get("LANGUAGE").cloned()));
+                }
+            }
+        }
+    }
+    let mut emitted_audio_groups = std::collections::HashSet::new();
     let mut pending: Option<BTreeMap<String, String>> = None;
     for line in manifest.lines() {
         let line = line.trim();
@@ -945,10 +965,17 @@ pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Form
                 } else {
                     "ts"
                 };
+                // Variant with a separate audio rendition: its own
+                // playlist is video-only despite CODECS listing audio.
+                let audio_group = attrs.get("AUDIO").filter(|g| audio_groups.contains_key(*g));
                 let mut f = Format::new(itag, ext);
                 f.protocol = "m3u8".to_string();
                 f.vcodec = vc;
-                f.acodec = ac;
+                f.acodec = if audio_group.is_some() {
+                    "none".to_string()
+                } else {
+                    ac
+                };
                 f.width = width;
                 f.height = height;
                 f.fps = fps;
@@ -962,6 +989,40 @@ pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Form
                 };
                 f.format = Some(f.describe());
                 out.push(f);
+                if let Some(group) = audio_group {
+                    if emitted_audio_groups.insert(group.clone()) {
+                        let (uri, language) = audio_groups[group].clone();
+                        let rendition_url = resolve_relative(manifest_url, &uri);
+                        let abr: Option<f64> = group
+                            .rsplit('-')
+                            .next()
+                            .and_then(|n| n.parse::<f64>().ok())
+                            .filter(|v| *v > 100.0)
+                            .map(|v| v / 1000.0);
+                        let acodec = codec_list
+                            .iter()
+                            .find(|c| {
+                                c.starts_with("mp4a")
+                                    || c.starts_with("opus")
+                                    || c.starts_with("ac-3")
+                                    || c.starts_with("ec-3")
+                            })
+                            .copied()
+                            .unwrap_or("mp4a.40.2");
+                        let mut af = Format::new(format!("audio-{group}"), "m4a");
+                        af.protocol = "m3u8".to_string();
+                        af.vcodec = "none".to_string();
+                        af.acodec = acodec.to_string();
+                        af.abr = abr;
+                        af.tbr = abr;
+                        af.language = language;
+                        af.url = Some(rendition_url.clone());
+                        af.manifest_url = Some(rendition_url);
+                        af.source_preference = Some(40);
+                        af.format = Some(af.describe());
+                        out.push(af);
+                    }
+                }
             }
         }
     }
@@ -1037,5 +1098,22 @@ mod tests {
         assert_eq!(fs.len(), 1);
         assert_eq!(fs[0].format_id, "18");
         assert_eq!(fs[0].height, Some(360));
+        assert_eq!(fs[0].acodec, "mp4a.40.2");
+    }
+
+    #[test]
+    fn hls_variants_with_audio_group() {
+        let m = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-128000\",URI=\"/a/128000.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=3340089,RESOLUTION=1920x1080,CODECS=\"mp4a.40.2,avc1.640032\",AUDIO=\"audio-128000\"\nhttps://e.com/v/1080.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=885011,RESOLUTION=1280x720,CODECS=\"mp4a.40.2,avc1.640028\",AUDIO=\"audio-128000\"\nhttps://e.com/v/720.m3u8\n";
+        let fs = parse_hls_variants(m, "https://e.com/master.m3u8").unwrap();
+        assert_eq!(fs.len(), 3);
+        let video = fs.iter().find(|f| f.format_id == "hls0").unwrap();
+        assert_eq!(video.acodec, "none");
+        let audio = fs
+            .iter()
+            .find(|f| f.format_id == "audio-audio-128000")
+            .unwrap();
+        assert_eq!(audio.acodec, "mp4a.40.2");
+        assert_eq!(audio.abr, Some(128.0));
+        assert_eq!(audio.url.as_deref(), Some("https://e.com/a/128000.m3u8"));
     }
 }
