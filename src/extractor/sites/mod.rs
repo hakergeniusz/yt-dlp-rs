@@ -9,6 +9,7 @@ pub mod bluesky;
 pub mod dailymotion;
 pub mod instagram;
 pub mod mastodon;
+pub mod peertube;
 pub mod pinterest;
 pub mod reddit;
 pub mod soundcloud;
@@ -33,6 +34,7 @@ pub enum Site {
     Dailymotion,
     SoundCloud,
     Bandcamp,
+    PeerTube,
     YouTube,
 }
 
@@ -87,6 +89,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if peertube::looks_like_peertube(raw) {
+        return Site::PeerTube;
     }
     if mastodon::looks_like_mastodon(raw) {
         return Site::Mastodon;

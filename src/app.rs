@@ -479,6 +479,7 @@ impl App {
                 crate::extractor::sites::Site::Dailymotion => "dailymotion",
                 crate::extractor::sites::Site::SoundCloud => "soundcloud",
                 crate::extractor::sites::Site::Bandcamp => "bandcamp",
+                crate::extractor::sites::Site::PeerTube => "peertube",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");
