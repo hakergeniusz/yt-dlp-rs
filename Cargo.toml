@@ -49,6 +49,7 @@ clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
 percent-encoding = "2"
 aes = "0.8"
+base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 url = "2"
 rquickjs = { version = "0.9", optional = true }
