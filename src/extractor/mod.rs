@@ -311,6 +311,7 @@ impl Extractor {
             sites::Site::Mastodon => return sites::mastodon::extract(self, raw_url).await,
             sites::Site::Twitch => return sites::twitch::extract(self, raw_url).await,
             sites::Site::Dailymotion => return sites::dailymotion::extract(self, raw_url).await,
+            sites::Site::SoundCloud => return sites::soundcloud::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {

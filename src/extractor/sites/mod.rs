@@ -10,6 +10,7 @@ pub mod instagram;
 pub mod mastodon;
 pub mod pinterest;
 pub mod reddit;
+pub mod soundcloud;
 pub mod tiktok;
 pub mod twitch;
 pub mod twitter;
@@ -29,6 +30,7 @@ pub enum Site {
     Mastodon,
     Twitch,
     Dailymotion,
+    SoundCloud,
     YouTube,
 }
 
@@ -71,6 +73,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "vimeo.com" || host.ends_with(".vimeo.com") {
         return Site::Vimeo;
+    }
+    if soundcloud::is_soundcloud_host(&host) {
+        return Site::SoundCloud;
     }
     if host == "dailymotion.com" || host.ends_with(".dailymotion.com") || host == "dai.ly" {
         return Site::Dailymotion;

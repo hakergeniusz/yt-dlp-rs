@@ -477,6 +477,7 @@ impl App {
                 crate::extractor::sites::Site::Mastodon => "mastodon",
                 crate::extractor::sites::Site::Twitch => "twitch",
                 crate::extractor::sites::Site::Dailymotion => "dailymotion",
+                crate::extractor::sites::Site::SoundCloud => "soundcloud",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");
@@ -661,7 +662,19 @@ impl App {
             let spec = format_spec(&self.opts);
             match format_select::select(&info.formats, &spec) {
                 Ok(s) => selections = s,
-                Err(e) => selection_error = Some(e.to_string()),
+                Err(e) => {
+                    // Audio-only media (e.g. SoundCloud) has no video for
+                    // the default bestvideo*+bestaudio spec to merge;
+                    // fall back to the best overall format.
+                    if self.opts.format.is_empty() {
+                        match format_select::select(&info.formats, "best*") {
+                            Ok(s) => selections = s,
+                            Err(_) => selection_error = Some(e.to_string()),
+                        }
+                    } else {
+                        selection_error = Some(e.to_string());
+                    }
+                }
             }
         }
 
