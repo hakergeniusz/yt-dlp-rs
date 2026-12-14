@@ -246,12 +246,16 @@ async fn probe_total(
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return None;
     }
+    // Some CDNs (Bilibili upos) omit Accept-Ranges but still honor
+    // Range strongly enough that a plain full GET is rejected (567).
+    // A 206 response with Content-Range is itself proof of support.
+    let has_content_range = resp.headers().contains_key("content-range");
     let accept = resp
         .headers()
         .get("accept-ranges")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !accept.to_ascii_lowercase().contains("bytes") {
+    if !has_content_range && !accept.to_ascii_lowercase().contains("bytes") {
         return None;
     }
     parse_content_range_total(resp.headers())
