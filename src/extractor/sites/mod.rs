@@ -16,6 +16,7 @@ pub mod pinterest;
 pub mod reddit;
 pub mod snapchat;
 pub mod soundcloud;
+pub mod telegram;
 pub mod tiktok;
 pub mod twitch;
 pub mod twitter;
@@ -43,6 +44,7 @@ pub enum Site {
     Wikimedia,
     Kick,
     Snapchat,
+    Telegram,
     YouTube,
 }
 
@@ -97,6 +99,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if telegram::is_telegram_host(&host) {
+        return Site::Telegram;
     }
     if snapchat::is_snapchat_host(&host) {
         return Site::Snapchat;
