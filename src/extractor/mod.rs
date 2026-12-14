@@ -1,4 +1,5 @@
 pub mod clients;
+pub mod dash;
 pub mod player;
 pub mod signature;
 pub mod sites;

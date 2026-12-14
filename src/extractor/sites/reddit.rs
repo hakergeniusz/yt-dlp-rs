@@ -61,7 +61,84 @@ pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> 
             .await
         {
             Ok(text) => match parse_listing(&text, &id) {
-                Ok(info) => return Ok(info),
+                Ok(mut info) => {
+                    // Replace heuristic formats with real DASH representations
+                    // (separate video+audio tracks) when a manifest exists.
+                    if let Ok(listing) = serde_json::from_str::<Value>(&text) {
+                        let dash_url = listing
+                            .get(0)
+                            .and_then(|l| l.get("data"))
+                            .and_then(|d| d.get("children"))
+                            .and_then(|c| c.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|c| c.get("data"))
+                            .and_then(|post| post.get("secure_media"))
+                            .and_then(|m| m.get("reddit_video"))
+                            .and_then(|rv| rv.get("dash_url"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        if let Some(dash_url) = dash_url {
+                            let cookie = extractor.cookie_header_for_url(&dash_url);
+                            if let Ok(mpd) = get_text_with_retries(
+                                &extractor.http,
+                                &dash_url,
+                                &headers,
+                                cookie.as_deref(),
+                                0,
+                            )
+                            .await
+                            {
+                                let dash_fmts =
+                                    crate::extractor::dash::parse_mpd_formats(&mpd, &dash_url, 60);
+                                if dash_fmts.len() >= 2 {
+                                    let dash_urls: std::collections::HashSet<String> = dash_fmts
+                                        .iter()
+                                        .filter_map(|f| f.url.clone())
+                                        .map(|u| {
+                                            u.split('?')
+                                                .next()
+                                                .unwrap_or(&u)
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or(&u)
+                                                .to_string()
+                                        })
+                                        .collect();
+                                    let mut kept: Vec<_> = info
+                                        .formats
+                                        .clone()
+                                        .into_iter()
+                                        .filter(|f| {
+                                            f.url
+                                                .as_ref()
+                                                .map(|u| {
+                                                    let base = u
+                                                        .split('?')
+                                                        .next()
+                                                        .unwrap_or(u)
+                                                        .rsplit('/')
+                                                        .next()
+                                                        .unwrap_or(u);
+                                                    !dash_urls.contains(base)
+                                                })
+                                                .unwrap_or(true)
+                                        })
+                                        .collect();
+                                    for f in &mut kept {
+                                        if f.source_preference.unwrap_or(0) >= 40 {
+                                            f.source_preference = Some(5);
+                                        }
+                                    }
+                                    let mut all = dash_fmts;
+                                    all.extend(kept);
+                                    all.sort_by_key(crate::format_select::rank_key);
+                                    info.formats = all;
+                                }
+                            }
+                        }
+                    }
+                    return Ok(info);
+                }
                 Err(e) => last_error = Some(e),
             },
             Err(e) => last_error = Some(e),
@@ -196,11 +273,17 @@ fn add_reddit_video(formats: &mut Vec<Format>, rv: &Value) {
     if fallback.is_empty() {
         return;
     }
-    let height = Regex::new(r"DASH_(\d+)")
-        .ok()
-        .and_then(|re| re.captures(fallback))
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<i64>().ok());
+    let height = rv.get("height").and_then(|v| v.as_i64()).or_else(|| {
+        Regex::new(r"DASH_(\d+)")
+            .ok()
+            .and_then(|re| re.captures(fallback))
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+    });
+    let width = rv
+        .get("width")
+        .and_then(|v| v.as_i64())
+        .or_else(|| height.map(|h| h * 16 / 9));
     let mut fmt = Format::new(
         height
             .map(|h| format!("DASH_{h}"))
@@ -210,7 +293,7 @@ fn add_reddit_video(formats: &mut Vec<Format>, rv: &Value) {
     fmt.vcodec = "avc1.640028".to_string();
     fmt.acodec = "none".to_string();
     fmt.height = height;
-    fmt.width = height.map(|h| h * 16 / 9);
+    fmt.width = width;
     fmt.url = Some(fallback.to_string());
     fmt.protocol = "https".to_string();
     fmt.format_note = height.map(|h| format!("{h}p"));
