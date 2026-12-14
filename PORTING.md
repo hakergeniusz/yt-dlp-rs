@@ -150,6 +150,15 @@ or runtime.
 - Kick: live/VOD/clips via web.kick.com APIs; curl fallback for API+manifest (rustls rejected, segments accept our client). Verified clip download and VOD listing.
 - Upstream review 2026.11.23..2026.12.12: no must-fix changes for supported sites (no client-version, PO-token or extractor changes); only niche new extractors (ebay:live, studyflix, spwn).
 
+### Snapchat..Mixcloud follow-up (2026-12-14)
+
+- Snapchat Spotlight via og:video/JSON-LD; Telegram public posts/channels via widget pages; Tumblr via og:video + iframe hdUrl (curl fallback - www.tumblr.com drops rustls).
+- Bilibili unauthenticated DASH (anonymous caps; Range required by CDN - probe now accepts Content-Range proof). Verified merged download.
+- Rumble via embedJS ua renditions (direct mp4/webm qualities; HLS only for live now); watch-page embed id via ld+json with curl cookie-jar fallback.
+- NicoNico guest API + domand HLS: segments are AES-128 encrypted (explicit IV) - downloader gained EXT-X-KEY decryption. Verified merged download.
+- Audius via resolve+stream endpoints; Mixcloud via GraphQL with XOR-obfuscated stream URLs. Both verified with full-track downloads.
+- Probed and deferred as login-walled from unauthenticated clients: Facebook (no media in anonymous page), LinkedIn (no video URL in ld+json), VK (redirect loop), Patreon (403). Cookie-based support is future work, not stubs.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;

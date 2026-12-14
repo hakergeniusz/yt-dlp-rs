@@ -11,7 +11,7 @@ yt-dlp-rs "https://youtu.be/dQw4w9WgXcQ"
 
 Adult-content websites are not supported and never will be.
 
-Works today: resolves direct downloadable formats via several InnerTube clients (plus Twitter syndication, Instagram embeds, Pinterest Pin/Board resources, Reddit JSON+DASH, Bluesky AT API, TikTok rehydration JSON, Vimeo player config, Mastodon/Twitch/Dailymotion/SoundCloud APIs, Bandcamp tralbum JSON, any-instance PeerTube API, Internet Archive metadata, Wikimedia Commons API, Kick APIs), downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels, boards and searches.
+Works today: resolves direct downloadable formats via several InnerTube clients (plus Twitter syndication, Instagram embeds, Pinterest Pin/Board resources, Reddit JSON+DASH, Bluesky AT API, TikTok rehydration JSON, Vimeo player config, Mastodon/Twitch/Dailymotion/SoundCloud APIs, Bandcamp tralbum JSON, any-instance PeerTube API, Internet Archive metadata, Wikimedia Commons API, Kick APIs, Snapchat og/JSON-LD, Telegram widget pages, Tumblr og:video, Bilibili playurl DASH, Rumble embedJS, NicoNico domand HLS (AES), Audius discovery API, Mixcloud GraphQL), downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels, boards and searches.
 
 ## Why it exists
 
