@@ -314,7 +314,9 @@ mod tests {
             .1,
             "a68561e6-c9b8-4f42-8830-54ce3ee8c2a7"
         );
-        assert!(looks_like_peertube("https://peertube.example/w/AbC123xYzAbC123xYz1"));
+        assert!(looks_like_peertube(
+            "https://peertube.example/w/AbC123xYzAbC123xYz1"
+        ));
         assert!(!looks_like_peertube("https://www.youtube.com/watch?v=abc"));
     }
 }
