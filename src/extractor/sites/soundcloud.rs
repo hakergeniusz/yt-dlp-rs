@@ -263,7 +263,7 @@ pub async fn build_track_info(
                 continue;
             }
             let is_hls = protocol == "hls" || stream_url.contains(".m3u8");
-            let ext = ext_for_mime(&mime, is_hls);
+            let ext = ext_for_mime(&mime);
             let mut f = Format::new(
                 if preset.is_empty() {
                     "stream".to_string()
@@ -443,7 +443,7 @@ fn abr_from_preset(preset: &str) -> Option<f64> {
     None
 }
 
-fn ext_for_mime(mime: &str, is_hls: bool) -> String {
+fn ext_for_mime(mime: &str) -> String {
     if mime.contains("mpeg") && !mime.contains("url") {
         return "mp3".to_string();
     }
