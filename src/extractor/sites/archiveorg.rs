@@ -152,13 +152,11 @@ pub fn build_info(root: &Value, fallback_id: &str, raw: &str) -> Result<Info> {
                     .and_then(|c| c.get(1))
                     .and_then(|m| m.as_str().parse::<i64>().ok())
             });
-        let format_id = format!(
-            "{}",
-            f.get("id")
-                .and_then(|v| v.as_i64())
-                .map(|i| i.to_string())
-                .unwrap_or_else(|| name.to_string())
-        );
+        let format_id = f
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .map(|i| i.to_string())
+            .unwrap_or_else(|| name.to_string());
         let mut fmt = Format::new(format_id, ext.clone());
         match kind {
             MediaKind::Video => {
@@ -283,8 +281,15 @@ fn ext_of(name: &str) -> String {
 fn encode_path(name: &str) -> String {
     name.split('/')
         .map(|seg| {
-            percent_encoding::utf8_percent_encode(seg, percent_encoding::NON_ALPHANUMERIC)
-                .to_string()
+            let mut out = String::with_capacity(seg.len());
+            for &b in seg.as_bytes() {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                    out.push(b as char);
+                } else {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+            out
         })
         .collect::<Vec<_>>()
         .join("/")
