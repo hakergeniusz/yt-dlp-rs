@@ -4,6 +4,7 @@
 //! `Info` model as the YouTube extractor, so the downloader, format
 //! selection, templating and postprocessing code are shared unchanged.
 
+pub mod archiveorg;
 pub mod bandcamp;
 pub mod bluesky;
 pub mod dailymotion;
@@ -35,6 +36,7 @@ pub enum Site {
     SoundCloud,
     Bandcamp,
     PeerTube,
+    ArchiveOrg,
     YouTube,
 }
 
@@ -89,6 +91,16 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if host == "archive.org" || host.ends_with(".archive.org") {
+        // /details/, /embed/ and /download/ item URLs only.
+        let path = url.path();
+        if path.starts_with("/details/")
+            || path.starts_with("/embed/")
+            || path.starts_with("/download/")
+        {
+            return Site::ArchiveOrg;
+        }
     }
     if peertube::looks_like_peertube(raw) {
         return Site::PeerTube;
