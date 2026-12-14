@@ -143,6 +143,13 @@ or runtime.
 - Dailymotion manifest CDN rejects rustls fingerprints: master fetch falls back to curl when available (segment hosts accept our client).
 - TikTok needs page-session cookies (reqwest cookie store) plus Referer.
 
+### Archive.org/Wikimedia/Kick follow-up (2026-12-14)
+
+- Internet Archive: metadata API files as direct formats; verified listing + FLAC download.
+- Wikimedia Commons: imageinfo serves originals, TimedMediaHandler videoinfo serves derivatives (DASH derivatives skipped). Verified VP9 480p derivative download.
+- Kick: live/VOD/clips via web.kick.com APIs; curl fallback for API+manifest (rustls rejected, segments accept our client). Verified clip download and VOD listing.
+- Upstream review 2026.11.23..2026.12.12: no must-fix changes for supported sites (no client-version, PO-token or extractor changes); only niche new extractors (ebay:live, studyflix, spwn).
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
