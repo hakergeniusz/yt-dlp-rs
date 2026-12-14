@@ -322,6 +322,7 @@ impl Extractor {
             sites::Site::Tumblr => return sites::tumblr::extract(self, raw_url).await,
             sites::Site::Bilibili => return sites::bilibili::extract(self, raw_url).await,
             sites::Site::Rumble => return sites::rumble::extract(self, raw_url).await,
+            sites::Site::Niconico => return sites::niconico::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {

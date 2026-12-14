@@ -12,6 +12,7 @@ pub mod dailymotion;
 pub mod instagram;
 pub mod kick;
 pub mod mastodon;
+pub mod niconico;
 pub mod peertube;
 pub mod pinterest;
 pub mod reddit;
@@ -51,6 +52,7 @@ pub enum Site {
     Tumblr,
     Bilibili,
     Rumble,
+    Niconico,
     YouTube,
 }
 
@@ -105,6 +107,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if niconico::is_niconico_host(&host) {
+        return Site::Niconico;
     }
     if rumble::is_rumble_host(&host) {
         return Site::Rumble;
