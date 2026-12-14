@@ -56,7 +56,9 @@ search), compared on:
    `-j` core fields. Live tests are `#[ignore]`d by default and run with
    `YTDLPRS_LIVE=1`.
 
-## Deliberately not ported (v0.1 scope)
+## Deliberately not ported
+
+- Adult-content websites: not supported and never will be supported.
 
 - The generic extractor for arbitrary sites, and sites other than
   YouTube, Twitter/X, Reddit, Instagram and Pinterest (clean error).

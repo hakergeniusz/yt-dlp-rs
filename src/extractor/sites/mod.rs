@@ -1,11 +1,17 @@
-//! Non-YouTube site extractors. Each site module builds the same typed
+//! Non-YouTube site extractors for general-purpose platforms only.
+//! Adult-content websites are not supported and never will be.
+//! Each site module builds the same typed
 //! `Info` model as the YouTube extractor, so the downloader, format
 //! selection, templating and postprocessing code are shared unchanged.
 
+pub mod bluesky;
 pub mod instagram;
+pub mod mastodon;
 pub mod pinterest;
 pub mod reddit;
+pub mod tiktok;
 pub mod twitter;
+pub mod vimeo;
 
 use anyhow::{bail, Result};
 
@@ -15,6 +21,10 @@ pub enum Site {
     Twitter,
     Instagram,
     Pinterest,
+    Bluesky,
+    TikTok,
+    Vimeo,
+    Mastodon,
     YouTube,
 }
 
@@ -48,6 +58,18 @@ pub fn detect(raw: &str) -> Site {
     }
     if host.contains("pinterest.") {
         return Site::Pinterest;
+    }
+    if host == "bsky.app" || host.ends_with(".bsky.app") {
+        return Site::Bluesky;
+    }
+    if tiktok::is_tiktok_host(&host) {
+        return Site::TikTok;
+    }
+    if host == "vimeo.com" || host.ends_with(".vimeo.com") {
+        return Site::Vimeo;
+    }
+    if mastodon::looks_like_mastodon(raw) {
+        return Site::Mastodon;
     }
     Site::YouTube
 }

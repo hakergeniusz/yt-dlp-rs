@@ -153,7 +153,8 @@ pub fn build_client(opts: &HttpOptions) -> Result<reqwest::Client> {
             opts.timeout_secs
         }))
         .danger_accept_invalid_certs(opts.no_check_certificate)
-        .redirect(reqwest::redirect::Policy::limited(10));
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .cookie_store(true);
     if let Some(proxy) = &opts.proxy {
         let p = reqwest::Proxy::all(proxy).with_context(|| format!("invalid proxy {proxy}"))?;
         b = b.proxy(p);

@@ -14,6 +14,9 @@ Contributions are welcome - humans **and AI agents**.
 ## Ground rules
 
 - Supported sites are YouTube, Twitter/X, Reddit, Instagram and Pinterest.
+  This project supports only general-purpose platforms. It does not
+  support, and never will support, any adult-content websites; do not
+  open issues or PRs for them.
   This is a separate, standalone Rust project; it must not depend on
   yt-dlp (Python or binary) at build time or at runtime. Depth on the
   supported sites beats breadth elsewhere.

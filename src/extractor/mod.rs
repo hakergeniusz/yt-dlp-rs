@@ -305,6 +305,10 @@ impl Extractor {
             sites::Site::Pinterest => {
                 return Box::pin(sites::pinterest::extract(self, raw_url)).await
             }
+            sites::Site::Bluesky => return sites::bluesky::extract(self, raw_url).await,
+            sites::Site::TikTok => return sites::tiktok::extract(self, raw_url).await,
+            sites::Site::Vimeo => return sites::vimeo::extract(self, raw_url).await,
+            sites::Site::Mastodon => return sites::mastodon::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {

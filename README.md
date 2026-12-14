@@ -9,6 +9,8 @@ cargo install --path .          # or: cargo build --release
 yt-dlp-rs "https://youtu.be/dQw4w9WgXcQ"
 ```
 
+Adult-content websites are not supported and never will be.
+
 Works today: resolves direct downloadable formats via several InnerTube clients (plus Twitter syndication, Instagram embeds, Pinterest Pin/Board resources and Reddit JSON), downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels, boards and searches.
 
 ## Why it exists

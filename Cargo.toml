@@ -1,12 +1,12 @@
 [package]
 name = "yt-dlp-rs"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "A standalone Rust media downloader in the spirit of yt-dlp - YouTube, Twitter/X, Reddit, Instagram and Pinterest, no Python, no yt-dlp dependency"
+description = "A standalone Rust media downloader in the spirit of yt-dlp - YouTube, Twitter/X, Reddit, Instagram, Pinterest, Bluesky, TikTok, Vimeo and Mastodon, no Python, no yt-dlp dependency"
 repository = "https://github.com/hakergeniusz/yt-dlp-rs"
 readme = "README.md"
-keywords = ["youtube", "twitter", "reddit", "instagram", "pinterest", "downloader", "yt-dlp", "cli"]
+keywords = ["youtube", "twitter", "reddit", "instagram", "pinterest", "bluesky", "tiktok", "vimeo", "mastodon", "downloader", "yt-dlp", "cli"]
 categories = ["command-line-utilities", "multimedia::video"]
 rust-version = "1.82"
 
@@ -42,6 +42,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "stream",
     "socks",
+    "cookies",
 ] }
 futures-util = "0.3"
 clap = { version = "4", features = ["derive"] }
