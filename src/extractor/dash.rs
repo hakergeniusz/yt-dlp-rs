@@ -16,6 +16,7 @@ pub fn parse_mpd_formats(
     let segtemplate_re = Regex::new(r"<SegmentTemplate\b([^>]*)").unwrap();
     let seglist_re = Regex::new(r"(?s)<SegmentList\b[^>]*>(.*?)</SegmentList>").unwrap();
     let segurl_re = Regex::new(r#"<SegmentURL\b[^>]*media="([^"]+)""#).unwrap();
+    let seg_timeline_re = Regex::new(r"<S\b[^>]*>").unwrap();
     let adaptation_re = Regex::new(r"<AdaptationSet\b[^>]*>").unwrap();
     // Map each representation start offset to its adaptation set mime/codecs inheritance (best-effort: use mime from adaptation tag if rep lacks).
     let mut adaptation_mimes: Vec<(usize, String, String)> = Vec::new();
@@ -27,10 +28,37 @@ pub fn parse_mpd_formats(
             attr(tag, "codecs").unwrap_or_default(),
         ));
     }
+    // BaseURL elements outside representations (MPD/Period/AdaptationSet
+    // scope) are inherited by every following representation.
+    let rep_spans: Vec<(usize, usize)> = rep_re
+        .find_iter(manifest)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+    let inherited_bases: Vec<(usize, String)> = baseurl_re
+        .captures_iter(manifest)
+        .filter_map(|c| {
+            let whole = c.get(0)?;
+            let inside_rep = rep_spans
+                .iter()
+                .any(|(s, e)| whole.start() >= *s && whole.start() < *e);
+            if inside_rep {
+                return None;
+            }
+            c.get(1)
+                .map(|m| (whole.start(), xml_unescape(m.as_str().trim())))
+        })
+        .collect();
     for cap in rep_re.captures_iter(manifest) {
         let attrs = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         let inner = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let start = cap.get(0).map(|m| m.start()).unwrap_or(0);
+        let inner_start = cap.get(2).map(|m| m.start()).unwrap_or(start);
+        let mut effective_base = manifest_url.to_string();
+        for (pos, text) in &inherited_bases {
+            if *pos < inner_start {
+                effective_base = resolve_url(&effective_base, text);
+            }
+        }
         let (ad_mime, ad_codecs) = adaptation_mimes
             .iter()
             .rev()
@@ -79,6 +107,10 @@ pub fn parse_mpd_formats(
             (_, Some(h)) => Some(format!("{h}p")),
             _ => None,
         };
+        // Subtitle/text adaptations are not downloadable media formats.
+        if matches!(kind.as_str(), "text" | "application" | "subtitle") {
+            continue;
+        }
         let codec_list: Vec<&str> = codecs
             .split(',')
             .map(|c| c.trim())
@@ -99,14 +131,18 @@ pub fn parse_mpd_formats(
         let base_url = baseurl_re
             .captures(inner)
             .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string());
+            .map(|m| xml_unescape(m.as_str().trim()));
+        let rep_dir = match &base_url {
+            Some(b) => resolve_url(&effective_base, b),
+            None => effective_base.clone(),
+        };
         let _ = sub;
         if inner.contains("<SegmentBase") {
             // Single-file representation: full GET of BaseURL yields a
             // complete playable file for SegmentBase manifests.
-            if let Some(base) = base_url {
+            if base_url.is_some() {
                 fmt.protocol = "https".to_string();
-                fmt.url = Some(resolve_url(manifest_url, &base));
+                fmt.url = Some(rep_dir.clone());
             }
         } else if let Some(template) = segtemplate_re
             .captures(inner)
@@ -131,25 +167,35 @@ pub fn parse_mpd_formats(
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1.0);
             let total_dur = presentation_duration_seconds(manifest);
-            let seg_count = if duration_attr > 0.0 && total_dur > 0.0 {
+            let timeline_count = {
+                let mut count: i64 = 0;
+                for sm in seg_timeline_re.find_iter(inner) {
+                    let tag = sm.as_str();
+                    let repeat: i64 = attr(tag, "r").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    count += 1 + repeat.max(0);
+                }
+                count
+            };
+            let seg_count = if timeline_count > 0 {
+                timeline_count
+            } else if duration_attr > 0.0 && total_dur > 0.0 {
                 (total_dur / (duration_attr / timescale)).ceil() as i64
             } else {
                 1
             };
-            let base = base_url.clone().unwrap_or_default();
             let mut fragments = Vec::new();
             if let Some(init) = init_tmpl {
-                let u = expand_template(&init, &id_attr, &base, 0, bandwidth);
+                let u = expand_template(&init, &id_attr, "", 0, bandwidth);
                 fragments.push(Fragment {
-                    url: resolve_url(manifest_url, &u),
+                    url: resolve_url(&rep_dir, &u),
                     duration: None,
                     is_sponsor_block: None,
                 });
             }
             for i in 0..seg_count.max(1) {
-                let u = expand_template(&media_tmpl, &id_attr, &base, start_number + i, bandwidth);
+                let u = expand_template(&media_tmpl, &id_attr, "", start_number + i, bandwidth);
                 fragments.push(Fragment {
-                    url: resolve_url(manifest_url, &u),
+                    url: resolve_url(&rep_dir, &u),
                     duration: if duration_attr > 0.0 {
                         Some(duration_attr / timescale)
                     } else {
@@ -165,21 +211,20 @@ pub fn parse_mpd_formats(
             .and_then(|c| c.get(1))
             .map(|m| m.as_str().to_string())
         {
-            let base = base_url.clone().unwrap_or_default();
             let mut fragments = Vec::new();
             for c in segurl_re.captures_iter(&list_inner) {
-                let u = format!("{}{}", base, c.get(1).map(|m| m.as_str()).unwrap_or(""));
+                let u = xml_unescape(c.get(1).map(|m| m.as_str()).unwrap_or(""));
                 fragments.push(Fragment {
-                    url: resolve_url(manifest_url, &u),
+                    url: resolve_url(&rep_dir, &u),
                     duration: None,
                     is_sponsor_block: None,
                 });
             }
             fmt.fragments = fragments;
             fmt.url = fmt.fragments.first().map(|f| f.url.clone());
-        } else if let Some(base) = base_url {
+        } else if base_url.is_some() {
             fmt.protocol = "https".to_string();
-            fmt.url = Some(resolve_url(manifest_url, &base));
+            fmt.url = Some(rep_dir.clone());
         }
         if fmt.url.is_some() || !fmt.fragments.is_empty() {
             fmt.format = Some(fmt.describe());
@@ -189,11 +234,19 @@ pub fn parse_mpd_formats(
     out
 }
 
+fn xml_unescape(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
 fn attr(tag: &str, name: &str) -> Option<String> {
     let re = Regex::new(&format!(r#"\b{}\s*=\s*"([^"]*)""#, name)).ok()?;
     re.captures(tag)
         .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
+        .map(|m| xml_unescape(m.as_str()))
 }
 
 fn resolve_url(base: &str, rel: &str) -> String {
