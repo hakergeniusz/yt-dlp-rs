@@ -104,7 +104,7 @@ pub async fn build_info(
         f.height = height;
         f.url = Some(url.to_string());
         f.http_headers
-            .insert("Referer".to_string(), format!("https://www.tumblr.com/"));
+            .insert("Referer".to_string(), "https://www.tumblr.com/".to_string());
         formats.push(f);
     };
     if let Some(v) =
@@ -245,7 +245,7 @@ mod tests {
     }
     #[test]
     fn crt_options_parse() {
-        let html = "<video data-crt-options=\"{&quot;duration&quot;:7,&quot;hdUrl&quot;:\"https://va.media.tumblr.com/x_720.mp4\"}\">";
+        let html = "<video data-crt-options=\"{&quot;duration&quot;:7,&quot;hdUrl&quot;:&quot;https://va.media.tumblr.com/x_720.mp4&quot;}\">";
         assert_eq!(
             crt_hd_url(html).as_deref(),
             Some("https://va.media.tumblr.com/x_720.mp4")
