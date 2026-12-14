@@ -481,6 +481,7 @@ impl App {
                 crate::extractor::sites::Site::Bandcamp => "bandcamp",
                 crate::extractor::sites::Site::PeerTube => "peertube",
                 crate::extractor::sites::Site::ArchiveOrg => "archive.org",
+                crate::extractor::sites::Site::Wikimedia => "wikimedia",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");

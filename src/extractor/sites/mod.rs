@@ -18,6 +18,7 @@ pub mod tiktok;
 pub mod twitch;
 pub mod twitter;
 pub mod vimeo;
+pub mod wikimedia;
 
 use anyhow::{bail, Result};
 
@@ -37,6 +38,7 @@ pub enum Site {
     Bandcamp,
     PeerTube,
     ArchiveOrg,
+    Wikimedia,
     YouTube,
 }
 
@@ -91,6 +93,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if wikimedia::is_wikimedia_host(&host) {
+        return Site::Wikimedia;
     }
     if host == "archive.org" || host.ends_with(".archive.org") {
         // /details/, /embed/ and /download/ item URLs only.
