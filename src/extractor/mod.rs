@@ -319,6 +319,7 @@ impl Extractor {
             sites::Site::Kick => return sites::kick::extract(self, raw_url).await,
             sites::Site::Snapchat => return sites::snapchat::extract(self, raw_url).await,
             sites::Site::Telegram => return sites::telegram::extract(self, raw_url).await,
+            sites::Site::Tumblr => return sites::tumblr::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {
