@@ -4,6 +4,7 @@
 //! `Info` model as the YouTube extractor, so the downloader, format
 //! selection, templating and postprocessing code are shared unchanged.
 
+pub mod bandcamp;
 pub mod bluesky;
 pub mod dailymotion;
 pub mod instagram;
@@ -31,6 +32,7 @@ pub enum Site {
     Twitch,
     Dailymotion,
     SoundCloud,
+    Bandcamp,
     YouTube,
 }
 
@@ -73,6 +75,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "vimeo.com" || host.ends_with(".vimeo.com") {
         return Site::Vimeo;
+    }
+    if bandcamp::is_bandcamp_host(&host) && bandcamp::looks_like_bandcamp(raw) {
+        return Site::Bandcamp;
     }
     if soundcloud::is_soundcloud_host(&host) {
         return Site::SoundCloud;
