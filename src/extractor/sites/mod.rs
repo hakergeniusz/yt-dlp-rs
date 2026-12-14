@@ -5,6 +5,7 @@
 //! selection, templating and postprocessing code are shared unchanged.
 
 pub mod archiveorg;
+pub mod audius;
 pub mod bandcamp;
 pub mod bilibili;
 pub mod bluesky;
@@ -12,6 +13,7 @@ pub mod dailymotion;
 pub mod instagram;
 pub mod kick;
 pub mod mastodon;
+pub mod mixcloud;
 pub mod niconico;
 pub mod peertube;
 pub mod pinterest;
@@ -53,6 +55,8 @@ pub enum Site {
     Bilibili,
     Rumble,
     Niconico,
+    Audius,
+    Mixcloud,
     YouTube,
 }
 
@@ -107,6 +111,12 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if audius::is_audius_host(&host) {
+        return Site::Audius;
+    }
+    if mixcloud::is_mixcloud_host(&host) {
+        return Site::Mixcloud;
     }
     if niconico::is_niconico_host(&host) {
         return Site::Niconico;
