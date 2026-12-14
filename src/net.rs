@@ -215,6 +215,35 @@ pub async fn get_with_retries(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("request failed")))
 }
 
+/// Fallback fetch via the system curl binary. Some CDNs (Dailymotion,
+/// Kick) reject rustls TLS fingerprints with 403 while accepting
+/// curl/OpenSSL from the same host. Returns None when curl is missing
+/// or the request fails.
+pub async fn curl_fetch(
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    body: Option<&str>,
+) -> Option<String> {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.arg("-fsSL").arg("--max-time").arg("30");
+    if body.is_some() {
+        cmd.arg("-X").arg("POST");
+    }
+    for (k, v) in headers {
+        cmd.arg("-H").arg(format!("{k}: {v}"));
+    }
+    if let Some(b) = body {
+        cmd.arg("--data-binary").arg(b);
+    }
+    cmd.arg(url);
+    let out = cmd.output().await.ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
+    }
+}
+
 pub async fn get_text_with_retries(
     client: &reqwest::Client,
     url: &str,

@@ -9,6 +9,7 @@ pub mod bandcamp;
 pub mod bluesky;
 pub mod dailymotion;
 pub mod instagram;
+pub mod kick;
 pub mod mastodon;
 pub mod peertube;
 pub mod pinterest;
@@ -39,6 +40,7 @@ pub enum Site {
     PeerTube,
     ArchiveOrg,
     Wikimedia,
+    Kick,
     YouTube,
 }
 
@@ -93,6 +95,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if host == "kick.com" || host.ends_with(".kick.com") {
+        return Site::Kick;
     }
     if wikimedia::is_wikimedia_host(&host) {
         return Site::Wikimedia;
