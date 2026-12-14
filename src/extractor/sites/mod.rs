@@ -15,6 +15,7 @@ pub mod mastodon;
 pub mod peertube;
 pub mod pinterest;
 pub mod reddit;
+pub mod rumble;
 pub mod snapchat;
 pub mod soundcloud;
 pub mod telegram;
@@ -49,6 +50,7 @@ pub enum Site {
     Telegram,
     Tumblr,
     Bilibili,
+    Rumble,
     YouTube,
 }
 
@@ -103,6 +105,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if host == "twitch.tv" || host.ends_with(".twitch.tv") {
         return Site::Twitch;
+    }
+    if rumble::is_rumble_host(&host) {
+        return Site::Rumble;
     }
     if bilibili::is_bilibili_host(&host) {
         return Site::Bilibili;

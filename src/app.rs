@@ -487,6 +487,7 @@ impl App {
                 crate::extractor::sites::Site::Telegram => "telegram",
                 crate::extractor::sites::Site::Tumblr => "tumblr",
                 crate::extractor::sites::Site::Bilibili => "bilibili",
+                crate::extractor::sites::Site::Rumble => "rumble",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");
