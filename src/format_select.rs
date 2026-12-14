@@ -149,11 +149,13 @@ fn pool_for_word(word: &str, formats: &[Format]) -> Vec<Format> {
         .filter(|f| f.url.is_some() || !f.fragments.is_empty() || f.manifest_url.is_some())
         .collect();
     let pred: Box<dyn Fn(&Format) -> bool> = match word {
-        "best" | "b" => Box::new(|f: &Format| f.is_muxed() && !f.is_storyboard()),
+        "best" | "b" => Box::new(|f: &Format| (f.is_muxed() || f.is_image()) && !f.is_storyboard()),
         "best*" | "b*" => {
             Box::new(|f: &Format| (f.has_video() || f.has_audio()) && !f.is_storyboard())
         }
-        "worst" | "w" => Box::new(|f: &Format| f.is_muxed() && !f.is_storyboard()),
+        "worst" | "w" => {
+            Box::new(|f: &Format| (f.is_muxed() || f.is_image()) && !f.is_storyboard())
+        }
         "worst*" | "w*" => {
             Box::new(|f: &Format| (f.has_video() || f.has_audio()) && !f.is_storyboard())
         }

@@ -1,6 +1,7 @@
 pub mod clients;
 pub mod player;
 pub mod signature;
+pub mod sites;
 pub mod tab;
 
 use anyhow::{bail, Context, Result};
@@ -279,6 +280,12 @@ impl Extractor {
         self.jar.header_for(url)
     }
 
+    pub fn cookie_header_for_url(&self, url: &str) -> Option<String> {
+        url::Url::parse(url)
+            .ok()
+            .and_then(|u| self.cookie_header(&u))
+    }
+
     pub async fn get_text_pub(&self, url_str: &str) -> Result<String> {
         self.get_text(url_str).await
     }
@@ -290,6 +297,15 @@ impl Extractor {
     }
 
     pub async fn extract(&mut self, raw_url: &str) -> Result<Info> {
+        match sites::detect(raw_url) {
+            sites::Site::Reddit => return sites::reddit::extract(self, raw_url).await,
+            sites::Site::Twitter => return sites::twitter::extract(self, raw_url).await,
+            sites::Site::Instagram => return sites::instagram::extract(self, raw_url).await,
+            sites::Site::Pinterest => {
+                return Box::pin(sites::pinterest::extract(self, raw_url)).await
+            }
+            sites::Site::YouTube => {}
+        }
         match parse_url_kind(raw_url)? {
             UrlKind::Video {
                 id,
@@ -840,6 +856,30 @@ pub fn parse_like_count(html: &str) -> Option<i64> {
     m.get(1)?.as_str().replace(',', "").parse().ok()
 }
 
+/// Split `#EXT-X-STREAM-INF` attributes on commas, but not on commas
+/// inside a quoted value such as `CODECS="mp4a.40.2,avc1.4d0020"`.
+fn split_hls_attrs(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            ',' if !quoted => {
+                out.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Format>> {
     let mut out = Vec::new();
     let itag_re = Regex::new(r"/itag/(\d+)/").unwrap();
@@ -848,7 +888,7 @@ pub fn parse_hls_variants(manifest: &str, manifest_url: &str) -> Result<Vec<Form
         let line = line.trim();
         if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let mut map = BTreeMap::new();
-            for part in attrs.split(',') {
+            for part in split_hls_attrs(attrs) {
                 if let Some((k, v)) = part.split_once('=') {
                     map.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
                 }

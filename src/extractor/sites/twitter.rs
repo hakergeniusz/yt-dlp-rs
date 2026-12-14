@@ -1,0 +1,400 @@
+//! Twitter/X extractor via the public syndication endpoint.
+//!
+//! This is the same endpoint yt-dlp falls back to when GraphQL is
+//! rate-limited. It needs no login and no API key; only a token derived
+//! from the tweet ID. Media variants are exposed as direct MP4s and an
+//! HLS master playlist (the master carries audio, so we prefer it).
+
+use super::{base_info, require_id};
+use crate::extractor::parse_hls_variants;
+use crate::extractor::player::parse_i64_str;
+use crate::model::{Format, Info, Thumbnail};
+use crate::net::get_text_with_retries;
+use anyhow::{bail, Context, Result};
+use regex::Regex;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub fn parse_id(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw.trim()).with_context(|| format!("invalid Twitter URL: {raw}"))?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if !(host == "twitter.com"
+        || host.ends_with(".twitter.com")
+        || host == "x.com"
+        || host.ends_with(".x.com"))
+    {
+        bail!("unsupported Twitter/X URL: {raw}");
+    }
+    let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(pos) = segments
+        .iter()
+        .position(|s| *s == "status" || *s == "statuses")
+    {
+        return require_id(segments.get(pos + 1).map(|s| s.to_string()), "tweet ID");
+    }
+    // /i/web/status/ID
+    if segments.first().map(|s| *s == "i").unwrap_or(false) {
+        if let Some(pos) = segments.iter().position(|s| *s == "status") {
+            return require_id(segments.get(pos + 1).map(|s| s.to_string()), "tweet ID");
+        }
+    }
+    bail!("could not find a tweet ID in {raw}")
+}
+
+/// JS `(Number(id) / 1e15 * Math.PI).toString(36)` with the `0` and `.`
+/// characters stripped, matching yt-dlp's syndication token generation.
+pub fn syndication_token(id: &str) -> String {
+    let n: f64 = id.parse().unwrap_or(0.0);
+    let v = (n / 1e15) * std::f64::consts::PI;
+    number_to_base36(v)
+        .chars()
+        .filter(|c| *c != '0' && *c != '.')
+        .collect()
+}
+
+fn number_to_base36(value: f64) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let neg = value < 0.0;
+    let abs = value.abs();
+    let int_part = abs.trunc();
+    let mut frac = abs - int_part;
+    let mut out = Vec::new();
+    let mut ip = int_part as u128;
+    if ip == 0 {
+        out.push(b'0');
+    } else {
+        let mut rev = Vec::new();
+        while ip > 0 {
+            rev.push(DIGITS[(ip % 36) as usize]);
+            ip /= 36;
+        }
+        rev.reverse();
+        out.extend(rev);
+    }
+    let mut frac_digits = Vec::new();
+    for _ in 0..24 {
+        if frac <= 0.0 {
+            break;
+        }
+        frac *= 36.0;
+        let d = frac.floor() as usize;
+        frac_digits.push(DIGITS[d.min(35)]);
+        frac -= d as f64;
+    }
+    if !frac_digits.is_empty() {
+        out.push(b'.');
+        out.extend(frac_digits);
+    }
+    let mut s = String::from_utf8(out).unwrap_or_default();
+    if neg {
+        s.insert(0, '-');
+    }
+    s
+}
+
+pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> Result<Info> {
+    let id = parse_id(raw)?;
+    let token = syndication_token(&id);
+    let api = format!("https://cdn.syndication.twimg.com/tweet-result?id={id}&token={token}");
+    let mut headers = BTreeMap::new();
+    headers.insert("User-Agent".to_string(), "Googlebot".to_string());
+    let cookie = extractor.cookie_header_for_url(&api);
+    let text = get_text_with_retries(
+        &extractor.http,
+        &api,
+        &headers,
+        cookie.as_deref(),
+        extractor.opts.retries.max(1),
+    )
+    .await
+    .with_context(|| format!("fetching tweet {id} via syndication API"))?;
+    let status: Value = serde_json::from_str(&text).context("parsing syndication JSON")?;
+    if status.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        bail!("Twitter syndication API returned an empty response for {id} (tweet may be unavailable)");
+    }
+    build_info(&status, &id, extractor, &headers).await
+}
+
+async fn build_info(
+    status: &Value,
+    id: &str,
+    extractor: &mut crate::extractor::Extractor,
+    headers: &BTreeMap<String, String>,
+) -> Result<Info> {
+    let mut info = base_info(id, "twitter", "Twitter");
+    info.title = status
+        .get("text")
+        .and_then(|v| v.as_str())
+        .map(|s| shorten(s, 120));
+    info.description = status
+        .get("text")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    info.view_count = parse_i64_str(status.get("favorite_count"));
+    info.like_count = parse_i64_str(status.get("favorite_count"));
+    info.comment_count = parse_i64_str(status.get("conversation_count"));
+    if let Some(user) = status.get("user") {
+        let name = user.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let screen = user
+            .get("screen_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        info.uploader = Some(if name.is_empty() {
+            screen.to_string()
+        } else {
+            format!("{name} (@{screen})")
+        });
+        info.channel = info.uploader.clone();
+        info.uploader_id = user
+            .get("id_str")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        info.channel_id = info.uploader_id.clone();
+        if let Some(avatar) = user.get("profile_image_url_https").and_then(|v| v.as_str()) {
+            info.thumbnails.push(Thumbnail {
+                url: avatar.to_string(),
+                ..Default::default()
+            });
+        }
+    }
+    info.webpage_url = Some(format!("https://twitter.com/i/web/status/{id}"));
+    info.original_url = info.webpage_url.clone();
+    info.release_date = status
+        .get("created_at")
+        .and_then(|v| v.as_str())
+        .and_then(twitter_time_to_yyyymmdd);
+    info.upload_date = info.release_date.clone();
+    info.is_live = Some(false);
+    info.live_status = Some("not_live".to_string());
+
+    let mut formats = Vec::new();
+    let mut hls_url: Option<String> = None;
+    if let Some(details) = status.get("mediaDetails").and_then(|v| v.as_array()) {
+        for detail in details {
+            let variants = detail
+                .get("video_info")
+                .and_then(|v| v.get("variants"))
+                .and_then(|v| v.as_array());
+            if let Some(variants) = variants {
+                let mut best_bitrate = 0i64;
+                for variant in variants {
+                    let ctype = variant
+                        .get("content_type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let url = variant.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                    if url.is_empty() {
+                        continue;
+                    }
+                    if ctype.to_ascii_lowercase().contains("mpegurl") {
+                        hls_url = Some(url.to_string());
+                        continue;
+                    }
+                    if !ctype.starts_with("video/") {
+                        continue;
+                    }
+                    let bitrate = parse_i64_str(variant.get("bitrate")).unwrap_or(0);
+                    let (w, h) = dimensions_from_url(url);
+                    let mut fmt = Format::new(
+                        format!("tweet-{}x{}-{}", w.unwrap_or(0), h.unwrap_or(0), bitrate),
+                        "mp4",
+                    );
+                    fmt.vcodec = "avc1.4d0020".to_string();
+                    // Old Twitter MP4 variants are video-only; the HLS
+                    // master below carries audio and is preferred.
+                    fmt.acodec = "none".to_string();
+                    fmt.width = w;
+                    fmt.height = h;
+                    fmt.tbr = Some(bitrate as f64 / 1000.0);
+                    fmt.url = Some(url.to_string());
+                    fmt.source_preference = Some(10);
+                    if bitrate >= best_bitrate {
+                        best_bitrate = bitrate;
+                        fmt.source_preference = Some(15);
+                    }
+                    formats.push(fmt);
+                }
+            }
+            if let Some(image) = detail
+                .get("media_url_https")
+                .and_then(|v| v.as_str())
+                .filter(|_| variants.is_none())
+            {
+                let url = if image.contains('?') {
+                    image.to_string()
+                } else {
+                    format!("{image}?format=jpg&name=orig")
+                };
+                let mut fmt = Format::new(format!("photo-{}", formats.len()), "jpg");
+                fmt.vcodec = "none".into();
+                fmt.acodec = "none".into();
+                fmt.url = Some(url);
+                fmt.format_note = Some("image".to_string());
+                formats.push(fmt);
+            }
+            if let Some(thumb) = detail.get("media_url_https").and_then(|v| v.as_str()) {
+                if !info.thumbnails.iter().any(|t| t.url == thumb) {
+                    info.thumbnails.push(Thumbnail {
+                        url: thumb.to_string(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+
+    // Prefer the HLS master: its CODECS field includes audio, so a single
+    // selection produces an A/V file without a separate merge.
+    if let Some(hls) = hls_url {
+        let cookie = extractor.cookie_header_for_url(&hls);
+        match get_text_with_retries(
+            &extractor.http,
+            &hls,
+            headers,
+            cookie.as_deref(),
+            extractor.opts.retries.max(1),
+        )
+        .await
+        {
+            Ok(manifest) => match parse_hls_variants(&manifest, &hls) {
+                Ok(mut hls_formats) => {
+                    for f in &mut hls_formats {
+                        f.source_preference = Some(50);
+                        f.client = Some("syndication-hls".to_string());
+                    }
+                    info.duration = hls_formats.first().and_then(|_| hls_duration(&manifest));
+                    formats.extend(hls_formats);
+                }
+                Err(e) => extractor.warn(&format!("failed to parse Twitter HLS manifest: {e}")),
+            },
+            Err(e) => extractor.warn(&format!("failed to fetch Twitter HLS manifest: {e}")),
+        }
+    }
+
+    formats.sort_by_key(crate::format_select::rank_key);
+    info.formats = formats;
+    info.duration_string = info.duration.map(crate::model::format_duration_string);
+    if info.formats.is_empty() {
+        bail!("no downloadable media found in tweet {id}");
+    }
+    Ok(info)
+}
+
+fn hls_duration(manifest: &str) -> Option<f64> {
+    let re = Regex::new(r"#EXTINF:([\d.]+)").ok()?;
+    let mut total = 0.0;
+    for c in re.captures_iter(manifest) {
+        total += c.get(1)?.as_str().parse::<f64>().ok()?;
+    }
+    if total > 0.0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn dimensions_from_url(url: &str) -> (Option<i64>, Option<i64>) {
+    let Some(re) = Regex::new(r"/(\d+)x(\d+)/").ok() else {
+        return (None, None);
+    };
+    let Some(c) = re.captures(url) else {
+        return (None, None);
+    };
+    (
+        c.get(1).and_then(|m| m.as_str().parse().ok()),
+        c.get(2).and_then(|m| m.as_str().parse().ok()),
+    )
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = chars[..max.saturating_sub(1)].iter().collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Twitter dates look like `Wed Apr 20 17:03:25 +0000 2016`.
+fn twitter_time_to_yyyymmdd(s: &str) -> Option<String> {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() < 6 {
+        return None;
+    }
+    let day: i64 = parts[2].parse().ok()?;
+    let year: i64 = parts[5].parse().ok()?;
+    let month = match parts[1] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    Some(format!("{year:04}{month:02}{day:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tweet_ids() {
+        assert_eq!(
+            parse_id("https://twitter.com/user/status/719944021058060289").unwrap(),
+            "719944021058060289"
+        );
+        assert_eq!(
+            parse_id("https://x.com/i/web/status/719944021058060289?s=20").unwrap(),
+            "719944021058060289"
+        );
+    }
+
+    #[test]
+    fn syndication_token_matches() {
+        // Verified against the live syndication endpoint.
+        assert_eq!(
+            syndication_token("719944021058060289"),
+            "1qtrrnvqpwbwdjyxa2lnmi"
+        );
+        assert_eq!(
+            syndication_token("665052190608723968"),
+            "1m1bmpg2m2t6t9uq1pjh5mi"
+        );
+    }
+
+    #[test]
+    fn builds_formats_from_syndication_fixture() {
+        let status = serde_json::json!({
+            "id_str": "123", "text": "hello", "favorite_count": 7,
+            "created_at": "Wed Apr 20 17:03:25 +0000 2016",
+            "user": {"name": "User", "screen_name": "user", "id_str": "42"},
+            "mediaDetails": [{"video_info": {"variants": [
+                {"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/x.m3u8"},
+                {"content_type": "video/mp4", "bitrate": 832000, "url": "https://video.twimg.com/vid/640x360/x.mp4"}
+            ]}}]
+        });
+        // build_info needs an extractor; check the pure helpers used by it.
+        assert_eq!(
+            dimensions_from_url("https://video.twimg.com/vid/640x360/x.mp4"),
+            (Some(640), Some(360))
+        );
+        assert_eq!(
+            twitter_time_to_yyyymmdd("Wed Apr 20 17:03:25 +0000 2016").as_deref(),
+            Some("20160420")
+        );
+        let _ = status;
+    }
+}

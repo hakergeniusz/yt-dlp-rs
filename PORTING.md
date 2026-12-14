@@ -121,6 +121,14 @@ or runtime.
   upstream yt-dlp's **9.1s** on the same host, with identical AV1+Opus
   output verified by ffprobe.
 
+### 2026-12-14 multi-site expansion (v0.2.0)
+
+- Twitter/X via the public syndication endpoint (token derived from tweet id): HLS master preferred (carries audio), direct MP4 variants listed. Verified: tweet download has H264+AAC.
+- Instagram via public embed pages (curl UA + cr=1 params) plus a Googlebot main-page fallback for reels without video_url. Verified: post sidecar, reel with AAC audio. Note some reels are genuinely silent at the source (has_audio false in their data).
+- Pinterest via PinResource/BoardResource/BoardFeedResource: video pins (direct MP4 + HLS), story pins, image pins, boards. Verified: pin H264+AAC 57.7s, board item HEVC+AAC download. BoardFeed items are full pin objects used directly (their opaque ids are not accepted by PinResource).
+- Reddit via public JSON endpoints (video fallback/DASH/HLS/gallery): implemented and fixture-tested, but the development host is IP-blocked by Reddit (403 everywhere), so no live proof yet. Should work from residential IPs or with cookies; failures are clear errors.
+- Fixed a real bug found while testing: absolute output templates lost their leading slash during sanitization. Regression-tested.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;

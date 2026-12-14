@@ -13,9 +13,10 @@ Contributions are welcome - humans **and AI agents**.
 
 ## Ground rules
 
-- YouTube only. This is a separate, standalone Rust project; it must not
-  depend on yt-dlp (Python or binary) at build time or at runtime. New site
-  extractors are out of scope - depth on YouTube beats breadth elsewhere.
+- Supported sites are YouTube, Twitter/X, Reddit, Instagram and Pinterest.
+  This is a separate, standalone Rust project; it must not depend on
+  yt-dlp (Python or binary) at build time or at runtime. Depth on the
+  supported sites beats breadth elsewhere.
 - Keep changes reviewable: one concern per pull request, conventional
   commits (`feat:`, `fix:`, `docs:`, `test:`, ...), tests included.
 - Never commit secrets (cookies, tokens, `.env`, keys) or files >= 25 MB.

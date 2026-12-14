@@ -1,12 +1,12 @@
 [package]
 name = "yt-dlp-rs"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "A standalone Rust downloader for YouTube, in the spirit of yt-dlp - YouTube only, no Python, no yt-dlp dependency"
+description = "A standalone Rust media downloader in the spirit of yt-dlp - YouTube, Twitter/X, Reddit, Instagram and Pinterest, no Python, no yt-dlp dependency"
 repository = "https://github.com/hakergeniusz/yt-dlp-rs"
 readme = "README.md"
-keywords = ["youtube", "downloader", "yt-dlp", "innertube", "cli"]
+keywords = ["youtube", "twitter", "reddit", "instagram", "pinterest", "downloader", "yt-dlp", "cli"]
 categories = ["command-line-utilities", "multimedia::video"]
 rust-version = "1.82"
 

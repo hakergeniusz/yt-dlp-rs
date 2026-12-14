@@ -58,8 +58,8 @@ search), compared on:
 
 ## Deliberately not ported (v0.1 scope)
 
-- Non-YouTube sites and the generic extractor (by design: YouTube only;
-  non-YouTube URLs are a clean error).
+- The generic extractor for arbitrary sites, and sites other than
+  YouTube, Twitter/X, Reddit, Instagram and Pinterest (clean error).
 - yt-dlp plugins, `--update` self-updater, Python-package concerns.
 - Full BotGuard PO-token *generation* (user-supplied tokens via
   `--extractor-args youtube:po_token=...` are honoured; direct-URL clients

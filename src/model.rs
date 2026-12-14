@@ -126,6 +126,14 @@ impl Format {
     pub fn is_storyboard(&self) -> bool {
         self.protocol == "mhtml" || self.format_note.as_deref() == Some("storyboard")
     }
+    /// Still-image formats produced by image hosts (Instagram, Reddit
+    /// galleries). They have no audio/video codecs but must be selectable.
+    pub fn is_image(&self) -> bool {
+        matches!(
+            self.ext.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
+        )
+    }
     pub fn is_muxed(&self) -> bool {
         self.has_video() && self.has_audio()
     }

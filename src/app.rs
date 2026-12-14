@@ -55,7 +55,7 @@ pub async fn run(opts: Opts) -> i32 {
     match run_inner(opts).await {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("ERROR: {e}");
+            eprintln!("ERROR: {e:#}");
             1
         }
     }
@@ -91,7 +91,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
             match crate::cookies::load_cookies_file(Path::new(path)).await {
                 Ok(j) => jar.extend_from(j),
                 Err(e) => {
-                    eprintln!("ERROR: {e}");
+                    eprintln!("ERROR: {e:#}");
                     return Ok(1);
                 }
             }
@@ -100,7 +100,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
             match crate::cookies::load_cookies_from_browser(spec).await {
                 Ok(j) => jar.extend_from(j),
                 Err(e) => {
-                    eprintln!("ERROR: {e}");
+                    eprintln!("ERROR: {e:#}");
                     return Ok(1);
                 }
             }
@@ -266,7 +266,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         match read_batch_file(&bf).await {
             Ok(mut lines) => urls.append(&mut lines),
             Err(e) => {
-                eprintln!("ERROR: {e}");
+                eprintln!("ERROR: {e:#}");
                 app.any_error = true;
             }
         }
@@ -275,7 +275,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
 
     for f in &info_files {
         if let Err(e) = app.process_info_file(Path::new(f)).await {
-            eprintln!("ERROR: {e}");
+            eprintln!("ERROR: {e:#}");
             app.any_error = true;
             if app.abort_on_error {
                 break;
@@ -292,7 +292,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
             }
         }
         if let Err(e) = app.process_url(url).await {
-            eprintln!("ERROR: {e}");
+            eprintln!("ERROR: {e:#}");
             app.any_error = true;
         }
     }
@@ -466,7 +466,14 @@ impl App {
 
     async fn process_url(&mut self, url: &str) -> Result<()> {
         if !self.quiet {
-            eprintln!("[youtube] Extracting URL: {url}");
+            let label = match crate::extractor::sites::detect(url) {
+                crate::extractor::sites::Site::Reddit => "reddit",
+                crate::extractor::sites::Site::Twitter => "twitter",
+                crate::extractor::sites::Site::Instagram => "instagram",
+                crate::extractor::sites::Site::Pinterest => "pinterest",
+                crate::extractor::sites::Site::YouTube => "youtube",
+            };
+            eprintln!("[{label}] Extracting URL: {url}");
         }
         let info = self
             .extractor
@@ -501,7 +508,7 @@ impl App {
                         full_entries.push(fi);
                     }
                     Err(e) => {
-                        eprintln!("ERROR: {e}");
+                        eprintln!("ERROR: {e:#}");
                         self.any_error = true;
                     }
                 }
@@ -558,7 +565,7 @@ impl App {
                 match self.full_entry(&entry, &playlist).await {
                     Ok(fi) => fi,
                     Err(e) => {
-                        eprintln!("ERROR: {e}");
+                        eprintln!("ERROR: {e:#}");
                         self.any_error = true;
                         if self.abort_on_error {
                             broke = true;
@@ -573,7 +580,7 @@ impl App {
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    eprintln!("ERROR: {e}");
+                    eprintln!("ERROR: {e:#}");
                     self.any_error = true;
                     if self.abort_on_error {
                         broke = true;
@@ -594,11 +601,18 @@ impl App {
             .flat_url
             .clone()
             .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={}", entry.id));
-        let mut full = self
-            .extractor
-            .extract_video(&entry.id, Some(&url))
-            .await
-            .with_context(|| format!("extracting entry {}", entry.id))?;
+        let mut full = match crate::extractor::sites::detect(&url) {
+            crate::extractor::sites::Site::YouTube => self
+                .extractor
+                .extract_video(&entry.id, Some(&url))
+                .await
+                .with_context(|| format!("extracting entry {}", entry.id))?,
+            _ => self
+                .extractor
+                .extract(&url)
+                .await
+                .with_context(|| format!("extracting entry {}", entry.id))?,
+        };
         full.playlist = entry.playlist.clone().or_else(|| playlist.title.clone());
         full.playlist_id = entry
             .playlist_id
@@ -1883,6 +1897,7 @@ fn insert_before_ext(rendered: &str, insert: &str) -> String {
 }
 
 pub fn sanitize_path_template(rendered: &str, restrict: bool) -> String {
+    let absolute = rendered.starts_with('/');
     let mut parts = Vec::new();
     for comp in rendered.split('/') {
         if comp.is_empty() || comp == "." {
@@ -1894,7 +1909,12 @@ pub fn sanitize_path_template(rendered: &str, restrict: bool) -> String {
     if parts.is_empty() {
         return "_".to_string();
     }
-    parts.join("/")
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
 }
 
 fn strip_exec_when(raw: &str) -> String {
@@ -2329,6 +2349,15 @@ mod tests {
         assert!(eval_match_filter("title & duration >= 42", &info).unwrap());
         assert!(!eval_match_filter("!title", &info).unwrap());
         assert!(eval_match_filter("!missing", &info).unwrap());
+    }
+
+    #[test]
+    fn sanitize_absolute_path_preserved() {
+        assert_eq!(
+            sanitize_path_template("/tmp/a b/f.mp4", false),
+            "/tmp/a b/f.mp4"
+        );
+        assert_eq!(sanitize_path_template("rel/f.mp4", false), "rel/f.mp4");
     }
 
     #[test]

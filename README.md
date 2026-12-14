@@ -1,6 +1,6 @@
 # yt-dlp-rs
 
-A **standalone** YouTube downloader in Rust, in the spirit of yt-dlp. YouTube only. No Python, no `yt-dlp` binary, no runtime dependency on it. Dual-licensed **MIT OR Apache-2.0**.
+A **standalone** media downloader in Rust, in the spirit of yt-dlp, for YouTube, Twitter/X, Reddit, Instagram and Pinterest. No Python, no yt-dlp binary, no runtime dependency on it. Dual-licensed **MIT OR Apache-2.0**.
 
 > Contributors welcome: humans **and AI agents**. See [CONTRIBUTING.md](CONTRIBUTING.md) - unlike upstream yt-dlp, AI-assisted contributions are explicitly allowed here (with disclosure and tests).
 
@@ -9,7 +9,7 @@ cargo install --path .          # or: cargo build --release
 yt-dlp-rs "https://youtu.be/dQw4w9WgXcQ"
 ```
 
-Works today: resolves direct downloadable formats via several InnerTube clients, downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels and searches.
+Works today: resolves direct downloadable formats via several InnerTube clients (plus Twitter syndication, Instagram embeds, Pinterest Pin/Board resources and Reddit JSON), downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels, boards and searches.
 
 ## Why it exists
 
@@ -62,6 +62,9 @@ yt-dlp-rs -J --flat-playlist 'https://www.youtube.com/playlist?list=PL...'
 yt-dlp-rs --write-subs --sub-langs en --skip-download URL           # subtitles only
 yt-dlp-rs -x --audio-format mp3 URL                                 # extract audio
 yt-dlp-rs --player-client visionos,android_vr URL                   # choose InnerTube clients
+yt-dlp-rs https://twitter.com/user/status/123                    # Twitter/X
+yt-dlp-rs https://www.instagram.com/reel/CODE/                    # Instagram reel
+yt-dlp-rs https://www.pinterest.com/pin/123/                       # Pinterest pin (video or image)
 ```
 
 For the full option list, `yt-dlp-rs --help`. Common yt-dlp flags are accepted; see [PARITY-CONTRACT.md](PARITY-CONTRACT.md) for intentional differences and [PORTING.md](PORTING.md) for the current frontier.

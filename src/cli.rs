@@ -13,7 +13,7 @@ use clap::Parser;
     disable_help_subcommand = true
 )]
 pub struct Opts {
-    /// URL(s) to download. YouTube URLs only.
+    /// URL(s) to download: YouTube, Twitter/X, Reddit, Instagram or Pinterest.
     #[arg(value_name = "URL")]
     pub urls: Vec<String>,
 
