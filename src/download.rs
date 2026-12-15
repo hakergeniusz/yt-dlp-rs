@@ -122,13 +122,22 @@ async fn download_http_once(
     // fragments get around this by downloading many small pieces at once,
     // and parallel HTTP ranges achieve the same effect here without
     // needing a manifest.
-    if resume_from == 0 && opts.concurrent_fragments > 1 && opts.rate_limit_bps.is_none() {
-        if let Some(total) =
-            probe_total(client, url, &opts.headers, opts.cookie_header.as_deref()).await
+    //
+    // When the parallel path is not taken (-N 1 single-stream mode, or a
+    // small file), use sequential bounded ranges anyway if the probe
+    // proved range support: some CDNs reject plain GETs entirely
+    // (Bilibili upos returns HTTP 567; upstream yt-dlp forces bounded
+    // 10MiB chunks there, #18203) as well as open-ended ranges.
+    if resume_from == 0 && opts.rate_limit_bps.is_none() {
+        if let Some(total) = probe_total(client, url, &opts.headers, opts.cookie_header.as_deref())
+            .await
+            .filter(|t| *t > 0)
         {
-            if total > 4 * 1024 * 1024 {
+            if total > 4 * 1024 * 1024 && opts.concurrent_fragments > 1 {
                 return download_http_parallel(client, url, dest, part, opts, total).await;
             }
+            return download_http_ranges(client, url, dest, part, opts, total, 10 * 1024 * 1024)
+                .await;
         }
     }
 
@@ -140,7 +149,19 @@ async fn download_http_once(
         req = req.header("Cookie", c.as_str());
     }
     if resume_from > 0 {
-        req = req.header("Range", format!("bytes={resume_from}-"));
+        // Prefer a bounded end when the total is known: some CDNs reject
+        // open-ended ranges (Bilibili upos; upstream yt-dlp #18203).
+        let bounded_total = probe_total(client, url, &opts.headers, opts.cookie_header.as_deref())
+            .await
+            .filter(|t| *t > resume_from);
+        match bounded_total {
+            Some(total) => {
+                req = req.header("Range", format!("bytes={resume_from}-{}", total - 1));
+            }
+            None => {
+                req = req.header("Range", format!("bytes={resume_from}-"));
+            }
+        }
     }
     let resp = req.send().await.context("downloading")?;
     let status = resp.status();
@@ -313,8 +334,24 @@ async fn download_range_to_file(
     }
 }
 
-/// Download a large direct file via N parallel ranged GETs, then assemble
-/// the chunks into `.part` and atomically rename it to `dest`.
+/// Split `total` bytes into `(index, start, end)` inclusive ranges of at
+/// most `range_size` bytes; the last range may be shorter.
+fn build_ranges(total: u64, range_size: u64) -> Vec<(usize, u64, u64)> {
+    if total == 0 || range_size == 0 {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    while start < total {
+        let end = (start + range_size - 1).min(total - 1);
+        ranges.push((ranges.len(), start, end));
+        start = end + 1;
+    }
+    ranges
+}
+
+/// Download a large direct file via N ranged GETs, then assemble the
+/// chunks into `.part` and atomically rename it to `dest`.
 async fn download_http_parallel(
     client: &reqwest::Client,
     url: &str,
@@ -325,15 +362,23 @@ async fn download_http_parallel(
 ) -> Result<u64> {
     let workers = opts.concurrent_fragments.clamp(1, 16);
     let chunk_size = total.div_ceil(workers as u64);
-    let mut ranges = Vec::with_capacity(workers);
-    for i in 0..workers {
-        let start = i as u64 * chunk_size;
-        if start >= total {
-            break;
-        }
-        let end = (start + chunk_size - 1).min(total - 1);
-        ranges.push((i, start, end));
-    }
+    download_http_ranges(client, url, dest, part, opts, total, chunk_size).await
+}
+
+/// Download `total` bytes as bounded-range GETs of at most `range_size`
+/// bytes each (assembled into `.part`). Sequential counterpart of the
+/// parallel path: -N 1 mode and small files still avoid plain GETs on
+/// probe-verified servers that reject them.
+async fn download_http_ranges(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    part: &Path,
+    opts: &DownloadOpts,
+    total: u64,
+    range_size: u64,
+) -> Result<u64> {
+    let ranges = build_ranges(total, range_size);
     let pb = make_progress(
         Some(total),
         &format!("[download] {}", dest.display()),
@@ -839,5 +884,17 @@ mod tests {
         let text = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9000\nhigh.m3u8\n";
         let v = pick_best_hls_variant(text, "https://e.com/m.m3u8").unwrap();
         assert_eq!(v, "https://e.com/high.m3u8");
+    }
+
+    #[test]
+    fn build_ranges_splits_bounded() {
+        assert_eq!(
+            build_ranges(25, 10),
+            vec![(0, 0, 9), (1, 10, 19), (2, 20, 24)]
+        );
+        assert_eq!(build_ranges(10, 10), vec![(0, 0, 9)]);
+        assert_eq!(build_ranges(1, 10), vec![(0, 0, 0)]);
+        assert!(build_ranges(0, 10).is_empty());
+        assert!(build_ranges(10, 0).is_empty());
     }
 }
