@@ -175,7 +175,7 @@ Re-checked upstream yt-dlp again on 2026-12-15: installed upstream
   - bilibili (#18203): the CDN rejects unranged and open-ended range
     requests; upstream forces 10MiB http_chunk_size. Mirrored in the
     downloader (bounded sequential ranges for -N 1 and small files,
-    bounded resume end). Verified live: -N 1 merged download (was
+    bounded resume end, limiter honored in the range loop so -r downloads are covered too). Verified live: -N 1 merged download (was
     HTTP 567) and seeded .part resume byte-identical.
   - niconico: new heatmap metadata derived from comment threads;
     format extraction unchanged. Optional future metadata, no action.
