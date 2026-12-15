@@ -67,6 +67,42 @@ pub fn make_progress(total: Option<u64>, label: &str, no_progress: bool) -> Prog
     pb
 }
 
+/// Per-second window rate limiter shared by the single-stream and
+/// ranged download loops, so bounded-range downloads honor -r too
+/// (Bilibili rejects plain GETs; chunked ranges must not bypass the
+/// limiter).
+struct RateLimiter {
+    limit_bps: u64,
+    window_started: std::time::Instant,
+    window_bytes: u64,
+}
+
+impl RateLimiter {
+    fn new(limit_bps: Option<u64>) -> Self {
+        Self {
+            limit_bps: limit_bps.unwrap_or(0),
+            window_started: std::time::Instant::now(),
+            window_bytes: 0,
+        }
+    }
+
+    async fn throttle(&mut self, n: usize) {
+        if self.limit_bps == 0 {
+            return;
+        }
+        self.window_bytes += n as u64;
+        let elapsed = self.window_started.elapsed().as_secs_f64();
+        if self.window_bytes > self.limit_bps && elapsed < 1.0 {
+            tokio::time::sleep(Duration::from_secs_f64(1.0 - elapsed)).await;
+            self.window_started = std::time::Instant::now();
+            self.window_bytes = 0;
+        } else if elapsed >= 1.0 {
+            self.window_started = std::time::Instant::now();
+            self.window_bytes = 0;
+        }
+    }
+}
+
 /// Download `url` to `dest` (atomically via `.part` + rename), resuming
 /// from an existing `.part` when `continue_download` is set.
 pub async fn download_http(
@@ -123,17 +159,22 @@ async fn download_http_once(
     // and parallel HTTP ranges achieve the same effect here without
     // needing a manifest.
     //
-    // When the parallel path is not taken (-N 1 single-stream mode, or a
-    // small file), use sequential bounded ranges anyway if the probe
-    // proved range support: some CDNs reject plain GETs entirely
-    // (Bilibili upos returns HTTP 567; upstream yt-dlp forces bounded
-    // 10MiB chunks there, #18203) as well as open-ended ranges.
-    if resume_from == 0 && opts.rate_limit_bps.is_none() {
+    // When the parallel path is not taken (-N 1 single-stream mode, a
+    // small file, or a rate-limited download), use sequential bounded
+    // ranges anyway if the probe proved range support: some CDNs
+    // reject plain GETs entirely (Bilibili upos returns HTTP 567;
+    // upstream yt-dlp forces bounded 10MiB chunks there, #18203) as
+    // well as open-ended ranges. The parallel path itself stays
+    // unlimited-only; the chunked path honors -r in its range loop.
+    if resume_from == 0 {
         if let Some(total) = probe_total(client, url, &opts.headers, opts.cookie_header.as_deref())
             .await
             .filter(|t| *t > 0)
         {
-            if total > 4 * 1024 * 1024 && opts.concurrent_fragments > 1 {
+            if total > 4 * 1024 * 1024
+                && opts.concurrent_fragments > 1
+                && opts.rate_limit_bps.is_none()
+            {
                 return download_http_parallel(client, url, dest, part, opts, total).await;
             }
             return download_http_ranges(client, url, dest, part, opts, total, 10 * 1024 * 1024)
@@ -200,28 +241,13 @@ async fn download_http_once(
     );
     pb.set_position(downloaded);
     let mut stream = resp.bytes_stream();
-    let mut window_started = std::time::Instant::now();
-    let mut window_bytes: u64 = 0;
+    let mut limiter = RateLimiter::new(opts.rate_limit_bps);
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("reading download stream")?;
         file.write_all(&chunk).await.context("writing download")?;
         downloaded += chunk.len() as u64;
-        window_bytes += chunk.len() as u64;
         pb.set_position(downloaded);
-        if let Some(limit) = opts.rate_limit_bps {
-            if limit > 0 {
-                let elapsed = window_started.elapsed().as_secs_f64();
-                let budget = limit as f64 * 1.0; // per-second roughly
-                if (window_bytes as f64) > budget && elapsed < 1.0 {
-                    tokio::time::sleep(Duration::from_secs_f64(1.0 - elapsed)).await;
-                    window_started = std::time::Instant::now();
-                    window_bytes = 0;
-                } else if elapsed >= 1.0 {
-                    window_started = std::time::Instant::now();
-                    window_bytes = 0;
-                }
-            }
-        }
+        limiter.throttle(chunk.len()).await;
     }
     file.flush().await.context("flushing download")?;
     drop(file);
@@ -312,11 +338,13 @@ async fn download_range_to_file(
             let mut file = tokio::fs::File::create(path).await?;
             let mut stream = resp.bytes_stream();
             let mut written = 0u64;
+            let mut limiter = RateLimiter::new(opts.rate_limit_bps);
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.context("reading range stream")?;
                 file.write_all(&chunk).await?;
                 written += chunk.len() as u64;
                 pb.inc(chunk.len() as u64);
+                limiter.throttle(chunk.len()).await;
             }
             file.flush().await?;
             Ok::<u64, anyhow::Error>(written)
@@ -896,5 +924,23 @@ mod tests {
         assert_eq!(build_ranges(1, 10), vec![(0, 0, 0)]);
         assert!(build_ranges(0, 10).is_empty());
         assert!(build_ranges(10, 0).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_disabled_never_waits() {
+        let mut limiter = RateLimiter::new(None);
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            limiter.throttle(1_000_000).await;
+        }
+        assert!(started.elapsed().as_millis() < 500);
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_waits_out_window() {
+        let mut limiter = RateLimiter::new(Some(1000));
+        let started = std::time::Instant::now();
+        limiter.throttle(2000).await;
+        assert!(started.elapsed().as_millis() >= 900);
     }
 }
