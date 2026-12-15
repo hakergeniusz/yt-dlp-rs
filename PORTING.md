@@ -159,6 +159,35 @@ or runtime.
 - Audius via resolve+stream endpoints; Mixcloud via GraphQL with XOR-obfuscated stream URLs. Both verified with full-track downloads.
 - Probed and deferred as login-walled from unauthenticated clients: Facebook (no media in anonymous page), LinkedIn (no video URL in ld+json), VK (redirect loop), Patreon (403). Cookie-based support is future work, not stubs.
 
+### Upstream re-check (2026-12-15)
+
+Re-checked upstream yt-dlp again on 2026-12-15: installed upstream
+2026.11.23 (/usr/bin/yt-dlp, still present) vs latest release
+2026.12.12 and master through 2026-12-14 (8 commits past it).
+
+- Master since 2026.12.12: PyInstaller/requests-handler fixes, SVT
+  Play and Naver/Weverse extractor work (unsupported sites), removal
+  of encode_compat_str, and parse_m3u8_attributes preserving empty
+  quoted values. No supported site is affected; our HLS attribute
+  splitter is already quote-aware. No action.
+- 2026.11.23..2026.12.12, per supported site:
+  - audius: exception-reraising cleanup only. No action.
+  - bilibili (#18203): the CDN rejects unranged and open-ended range
+    requests; upstream forces 10MiB http_chunk_size. Mirrored in the
+    downloader (bounded sequential ranges for -N 1 and small files,
+    bounded resume end). Verified live: -N 1 merged download (was
+    HTTP 567) and seeded .part resume byte-identical.
+  - niconico: new heatmap metadata derived from comment threads;
+    format extraction unchanged. Optional future metadata, no action.
+  - youtube: client contexts/versions unchanged (_base comment-only);
+    default authed/premium client lists now lead with tv_downgraded
+    and the EJS solver moved to 0.9.0. Neither affects our direct-URL
+    clients (live-verified 2026-12-15); our STS regex already accepts
+    5+ digits (upstream widened {5} to {5,8}). _tab gained SHOW/COURSE
+    lockup handling, a niche channel-tab gap.
+  - YoutubeDL format filtering of numeric string values (#18210,
+    #18211): edge-case parity only. No action.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
