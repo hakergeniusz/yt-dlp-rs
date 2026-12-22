@@ -1,8 +1,12 @@
-//! Twitter/X extractor via the public syndication endpoint.
+//! Twitter/X extractor via the public syndication endpoint, with a
+//! FxTwitter API fallback.
 //!
-//! This is the same endpoint yt-dlp falls back to when GraphQL is
+//! Syndication is the same endpoint yt-dlp falls back to when GraphQL is
 //! rate-limited. It needs no login and no API key; only a token derived
-//! from the tweet ID. Media variants are exposed as direct MP4s and an
+//! from the tweet ID. Since late 2026 it can answer 403 Forbidden for
+//! whole networks, so on failure we fall back to the community
+//! FxTwitter JSON API (https://api.fxtwitter.com), normalized into the
+//! same status shape. Media variants are exposed as direct MP4s and an
 //! HLS master playlist (the master carries audio, so we prefer it).
 
 use super::{base_info, require_id};
@@ -97,15 +101,30 @@ fn number_to_base36(value: f64) -> String {
 
 pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> Result<Info> {
     let id = parse_id(raw)?;
-    let token = syndication_token(&id);
-    let api = format!("https://cdn.syndication.twimg.com/tweet-result?id={id}&token={token}");
     let mut headers = BTreeMap::new();
     headers.insert("User-Agent".to_string(), "Googlebot".to_string());
+    let status = match fetch_syndication(extractor, &id, &headers).await {
+        Ok(status) => status,
+        Err(e) => {
+            extractor.warn(&format!("syndication API failed ({e}); trying FxTwitter"));
+            fetch_fxtwitter(extractor, &id).await?
+        }
+    };
+    build_info(&status, &id, extractor, &headers).await
+}
+
+async fn fetch_syndication(
+    extractor: &mut crate::extractor::Extractor,
+    id: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<Value> {
+    let token = syndication_token(id);
+    let api = format!("https://cdn.syndication.twimg.com/tweet-result?id={id}&token={token}");
     let cookie = extractor.cookie_header_for_url(&api);
     let text = get_text_with_retries(
         &extractor.http,
         &api,
-        &headers,
+        headers,
         cookie.as_deref(),
         extractor.opts.retries.max(1),
     )
@@ -115,7 +134,75 @@ pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> 
     if status.as_object().map(|o| o.is_empty()).unwrap_or(true) {
         bail!("Twitter syndication API returned an empty response for {id} (tweet may be unavailable)");
     }
-    build_info(&status, &id, extractor, &headers).await
+    Ok(status)
+}
+
+async fn fetch_fxtwitter(extractor: &mut crate::extractor::Extractor, id: &str) -> Result<Value> {
+    let api = format!("https://api.fxtwitter.com/status/{id}");
+    let mut headers = BTreeMap::new();
+    headers.insert(
+        "User-Agent".to_string(),
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
+    );
+    let cookie = extractor.cookie_header_for_url(&api);
+    let text = get_text_with_retries(
+        &extractor.http,
+        &api,
+        &headers,
+        cookie.as_deref(),
+        extractor.opts.retries.max(1),
+    )
+    .await
+    .with_context(|| format!("fetching tweet {id} via FxTwitter API"))?;
+    let payload: Value = serde_json::from_str(&text).context("parsing FxTwitter JSON")?;
+    fx_to_status(&payload).with_context(|| format!("FxTwitter API returned no tweet for {id}"))
+}
+
+/// Normalize FxTwitter's JSON into the syndication-style status shape
+/// that `build_info` consumes.
+fn fx_to_status(payload: &Value) -> Option<Value> {
+    let tweet = payload.get("tweet")?;
+    let mut status = serde_json::json!({
+        "text": tweet.get("text"),
+        "favorite_count": tweet.get("likes"),
+        "conversation_count": tweet.get("replies"),
+        "created_at": tweet.get("created_at"),
+        "views": tweet.get("views"),
+    });
+    if let Some(author) = tweet.get("author") {
+        status["user"] = serde_json::json!({
+            "name": author.get("name"),
+            "screen_name": author.get("screen_name"),
+            "id_str": author.get("id"),
+            "profile_image_url_https": author.get("avatar_url"),
+        });
+    }
+    let mut details = Vec::new();
+    if let Some(media) = tweet.get("media") {
+        if let Some(videos) = media.get("videos").and_then(|v| v.as_array()) {
+            for video in videos {
+                let mut detail = serde_json::json!({});
+                if let Some(variants) = video.get("variants").and_then(|v| v.as_array()) {
+                    detail["video_info"] = serde_json::json!({ "variants": variants });
+                }
+                if let Some(thumb) = video.get("thumbnail_url") {
+                    detail["media_url_https"] = thumb.clone();
+                }
+                details.push(detail);
+            }
+        }
+        if let Some(photos) = media.get("photos").and_then(|v| v.as_array()) {
+            for photo in photos {
+                if let Some(url) = photo.get("url") {
+                    details.push(serde_json::json!({ "media_url_https": url }));
+                }
+            }
+        }
+    }
+    if !details.is_empty() {
+        status["mediaDetails"] = Value::Array(details);
+    }
+    Some(status)
 }
 
 async fn build_info(
@@ -133,7 +220,8 @@ async fn build_info(
         .get("text")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    info.view_count = parse_i64_str(status.get("favorite_count"));
+    info.view_count =
+        parse_i64_str(status.get("views")).or_else(|| parse_i64_str(status.get("view_count")));
     info.like_count = parse_i64_str(status.get("favorite_count"));
     info.comment_count = parse_i64_str(status.get("conversation_count"));
     if let Some(user) = status.get("user") {
@@ -396,5 +484,50 @@ mod tests {
             Some("20160420")
         );
         let _ = status;
+    }
+
+    #[test]
+    fn fxtwitter_payload_normalizes() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "hello",
+                "likes": 5, "replies": 2, "views": 900,
+                "created_at": "Wed Apr 20 17:03:25 +0000 2016",
+                "author": {"name": "User", "screen_name": "user", "id": "42",
+                            "avatar_url": "https://pbs.twimg.com/a.jpg"},
+                "media": {
+                    "videos": [{"thumbnail_url": "https://pbs.twimg.com/t.jpg",
+                                "variants": [
+                                    {"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/x.m3u8"},
+                                    {"content_type": "video/mp4", "bitrate": 832000, "url": "https://video.twimg.com/vid/640x360/x.mp4"}
+                                ]}],
+                    "photos": [{"url": "https://pbs.twimg.com/p.jpg"}]
+                }
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        assert_eq!(status["text"], "hello");
+        assert_eq!(status["user"]["screen_name"], "user");
+        assert_eq!(status["views"], 900);
+        let details = status["mediaDetails"].as_array().unwrap();
+        assert_eq!(details.len(), 2);
+        assert_eq!(
+            details[0]["video_info"]["variants"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(details[1]["media_url_https"], "https://pbs.twimg.com/p.jpg");
+        assert_eq!(
+            twitter_time_to_yyyymmdd(status["created_at"].as_str().unwrap()).as_deref(),
+            Some("20160420")
+        );
+    }
+
+    #[test]
+    fn fxtwitter_error_payload_has_no_status() {
+        assert!(fx_to_status(&serde_json::json!({"code": 404, "message": "NOT_FOUND"})).is_none());
     }
 }
