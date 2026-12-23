@@ -182,7 +182,21 @@ fn fx_to_status(payload: &Value) -> Option<Value> {
         if let Some(videos) = media.get("videos").and_then(|v| v.as_array()) {
             for video in videos {
                 let mut detail = serde_json::json!({});
-                if let Some(variants) = video.get("variants").and_then(|v| v.as_array()) {
+                let mut variants = video
+                    .get("variants")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                // The documented FxTwitter video object may carry only a
+                // plain `url` (no `variants`); without a video_info entry
+                // build_info would treat the thumbnail as a photo.
+                if variants.is_empty() {
+                    if let Some(url) = video.get("url").and_then(|v| v.as_str()) {
+                        variants
+                            .push(serde_json::json!({ "content_type": "video/mp4", "url": url }));
+                    }
+                }
+                if !variants.is_empty() {
                     detail["video_info"] = serde_json::json!({ "variants": variants });
                 }
                 if let Some(thumb) = video.get("thumbnail_url") {
@@ -529,5 +543,27 @@ mod tests {
     #[test]
     fn fxtwitter_error_payload_has_no_status() {
         assert!(fx_to_status(&serde_json::json!({"code": 404, "message": "NOT_FOUND"})).is_none());
+    }
+
+    #[test]
+    fn fxtwitter_url_only_video_becomes_mp4_variant() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "clip",
+                "author": {"name": "User", "screen_name": "user", "id": "42"},
+                "media": {"videos": [{
+                    "url": "https://video.twimg.com/only.mp4",
+                    "thumbnail_url": "https://pbs.twimg.com/t.jpg"
+                }]}
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        let variants = status["mediaDetails"][0]["video_info"]["variants"]
+            .as_array()
+            .expect("video_info variants synthesized from url");
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0]["content_type"], "video/mp4");
+        assert_eq!(variants[0]["url"], "https://video.twimg.com/only.mp4");
     }
 }
