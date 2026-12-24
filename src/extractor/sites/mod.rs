@@ -9,6 +9,7 @@ pub mod audius;
 pub mod bandcamp;
 pub mod bilibili;
 pub mod bluesky;
+pub mod cda;
 pub mod dailymotion;
 pub mod instagram;
 pub mod kick;
@@ -57,6 +58,7 @@ pub enum Site {
     Niconico,
     Audius,
     Mixcloud,
+    Cda,
     YouTube,
 }
 
@@ -117,6 +119,9 @@ pub fn detect(raw: &str) -> Site {
     }
     if mixcloud::is_mixcloud_host(&host) {
         return Site::Mixcloud;
+    }
+    if cda::is_cda_host(&host) {
+        return Site::Cda;
     }
     if niconico::is_niconico_host(&host) {
         return Site::Niconico;

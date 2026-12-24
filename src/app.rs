@@ -491,6 +491,7 @@ impl App {
                 crate::extractor::sites::Site::Niconico => "niconico",
                 crate::extractor::sites::Site::Audius => "audius",
                 crate::extractor::sites::Site::Mixcloud => "mixcloud",
+                crate::extractor::sites::Site::Cda => "cda",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");

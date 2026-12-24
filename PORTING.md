@@ -188,6 +188,23 @@ Re-checked upstream yt-dlp again on 2026-12-15: installed upstream
   - YoutubeDL format filtering of numeric string values (#18210,
     #18211): edge-case parity only. No action.
 
+### CDA follow-up (2026-12-24)
+
+- CDA (cda.pl) video, embed (`ebd.cda.pl/WxH/id`) and mobile URLs via the
+  `/video/{id}/vfilm` player page: parses `player_data` (player.js cipher
+  and rot13 file decoding), resolves non-current qualities through the
+  `videoGetLink` JSON-RPC endpoint (MPD/HLS/direct), handles the
+  multipart `age_confirm` POST, and reads OpenGraph + JSON-LD metadata.
+  Folders (`/{channel}/folder/{id}`) are exposed as flat playlists.
+- DASH parser now inherits `width`/`height`/`frameRate` from the enclosing
+  `AdaptationSet` (CDA manifests put geometry there) and accepts
+  fractional frame rates like `12800/512`.
+- Verified live: format listing for 57413289 and age-gated 17028157b8
+  matches upstream (480p DASH video+audio, age_limit 18, uploader,
+  timestamp/duration), merged download is H264+AAC 137.5s, and the
+  smiechawaTV folder enumerates entries (premium-only items error cleanly).
+  Upstream test video 5749950c now returns HTTP 410 Gone.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;

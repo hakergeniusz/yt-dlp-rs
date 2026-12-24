@@ -1,6 +1,6 @@
 # yt-dlp-rs
 
-A **standalone** media downloader in Rust, in the spirit of yt-dlp, for YouTube, Twitter/X, Reddit, Instagram, Pinterest, Bluesky, TikTok, Vimeo, Mastodon, Twitch, Dailymotion, SoundCloud, Bandcamp, PeerTube, Internet Archive, Wikimedia Commons, Kick, Snapchat, Telegram, Tumblr, Bilibili, Rumble, NicoNico, Audius and Mixcloud. No Python, no yt-dlp binary, no runtime dependency on it. Dual-licensed **MIT OR Apache-2.0**.
+A **standalone** media downloader in Rust, in the spirit of yt-dlp, for YouTube, Twitter/X, Reddit, Instagram, Pinterest, Bluesky, TikTok, Vimeo, Mastodon, Twitch, Dailymotion, SoundCloud, Bandcamp, PeerTube, Internet Archive, Wikimedia Commons, Kick, Snapchat, Telegram, Tumblr, Bilibili, Rumble, NicoNico, Audius, Mixcloud and CDA. No Python, no yt-dlp binary, no runtime dependency on it. Dual-licensed **MIT OR Apache-2.0**.
 
 > Contributors welcome: humans **and AI agents**. See [CONTRIBUTING.md](CONTRIBUTING.md) - unlike upstream yt-dlp, AI-assisted contributions are explicitly allowed here (with disclosure and tests).
 
@@ -11,7 +11,7 @@ yt-dlp-rs "https://youtu.be/dQw4w9WgXcQ"
 
 Adult-content websites are not supported and never will be.
 
-Works today: resolves direct downloadable formats via several InnerTube clients (plus Twitter syndication, Instagram embeds, Pinterest Pin/Board resources, Reddit JSON+DASH, Bluesky AT API, TikTok rehydration JSON, Vimeo player config, Mastodon/Twitch/Dailymotion/SoundCloud APIs, Bandcamp tralbum JSON, any-instance PeerTube API, Internet Archive metadata, Wikimedia Commons API, Kick APIs, Snapchat og/JSON-LD, Telegram widget pages, Tumblr og:video, Bilibili playurl DASH, Rumble embedJS, NicoNico domand HLS (AES), Audius discovery API, Mixcloud GraphQL), downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels, boards and searches.
+Works today: resolves direct downloadable formats via several InnerTube clients (plus Twitter syndication, Instagram embeds, Pinterest Pin/Board resources, Reddit JSON+DASH, Bluesky AT API, TikTok rehydration JSON, Vimeo player config, Mastodon/Twitch/Dailymotion/SoundCloud APIs, Bandcamp tralbum JSON, any-instance PeerTube API, Internet Archive metadata, Wikimedia Commons API, Kick APIs, Snapchat og/JSON-LD, Telegram widget pages, Tumblr og:video, Bilibili playurl DASH, Rumble embedJS, NicoNico domand HLS (AES), Audius discovery API, Mixcloud GraphQL, CDA vfilm player + JSON-RPC), downloads, merges video+audio with ffmpeg, writes metadata/subtitles/thumbnails, handles playlists, channels, boards and searches.
 
 ## Why it exists
 

@@ -325,6 +325,7 @@ impl Extractor {
             sites::Site::Niconico => return sites::niconico::extract(self, raw_url).await,
             sites::Site::Audius => return sites::audius::extract(self, raw_url).await,
             sites::Site::Mixcloud => return sites::mixcloud::extract(self, raw_url).await,
+            sites::Site::Cda => return sites::cda::extract(self, raw_url).await,
             sites::Site::YouTube => {}
         }
         match parse_url_kind(raw_url)? {
