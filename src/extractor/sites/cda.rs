@@ -24,6 +24,18 @@ pub fn is_cda_host(host: &str) -> bool {
     host == "cda.pl" || host.ends_with(".cda.pl")
 }
 
+/// Whether a page URL stays on CDA's own hosts. Follow-up requests must
+/// not leave CDA, even if the page itself links or redirects elsewhere.
+fn is_cda_page_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
+    is_cda_host(&u.host_str().unwrap_or("").to_ascii_lowercase())
+}
+
 fn valid_video_id(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
@@ -122,6 +134,22 @@ fn preview(text: &str) -> String {
     cleaned.replace(['\r', '\n'], " ")
 }
 
+/// Error recording the HTTP status of a failed response, so callers can
+/// classify it without string matching.
+#[derive(Debug)]
+struct HttpStatus {
+    status: u16,
+    message: String,
+}
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP Error {}: {}", self.status, self.message)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
 async fn http_get_page(
     extractor: &Extractor,
     url: &str,
@@ -139,21 +167,29 @@ async fn http_get_page(
             Ok(resp) => {
                 let final_url = resp.url().to_string();
                 let status = resp.status().as_u16();
-                let text = match resp.text().await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        last_err = Some(e.into());
-                        if attempt < retries {
-                            tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1)))
-                                .await;
-                        }
-                        continue;
-                    }
-                };
                 if status < 400 {
-                    return Ok((text, final_url));
+                    match resp.text().await {
+                        Ok(text) => return Ok((text, final_url)),
+                        Err(e) => {
+                            last_err = Some(anyhow!("body read failed: {e}"));
+                            if attempt < retries {
+                                tokio::time::sleep(Duration::from_millis(
+                                    500 * (attempt as u64 + 1),
+                                ))
+                                .await;
+                            }
+                            continue;
+                        }
+                    }
                 }
-                last_err = Some(anyhow!("HTTP Error {status}: {}", preview(&text)));
+                let msg = match resp.text().await {
+                    Ok(t) => preview(&t),
+                    Err(_) => "<body read failed>".to_string(),
+                };
+                last_err = Some(anyhow!(HttpStatus {
+                    status,
+                    message: msg
+                }));
                 if status < 500 && status != 429 {
                     break;
                 }
@@ -196,21 +232,29 @@ async fn confirm_age(
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                let text = match resp.text().await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        last_err = Some(e.into());
-                        if attempt < retries {
-                            tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1)))
-                                .await;
-                        }
-                        continue;
-                    }
-                };
                 if status < 400 {
-                    return Ok(text);
+                    match resp.text().await {
+                        Ok(text) => return Ok(text),
+                        Err(e) => {
+                            last_err = Some(anyhow!("body read failed: {e}"));
+                            if attempt < retries {
+                                tokio::time::sleep(Duration::from_millis(
+                                    500 * (attempt as u64 + 1),
+                                ))
+                                .await;
+                            }
+                            continue;
+                        }
+                    }
                 }
-                last_err = Some(anyhow!("HTTP Error {status}: {}", preview(&text)));
+                let msg = match resp.text().await {
+                    Ok(t) => preview(&t),
+                    Err(_) => "<body read failed>".to_string(),
+                };
+                last_err = Some(anyhow!(HttpStatus {
+                    status,
+                    message: msg
+                }));
                 if status < 500 && status != 429 {
                     break;
                 }
@@ -232,6 +276,9 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
     let (mut html, final_url) = http_get_page(extractor, &page_url, &headers, &cookie)
         .await
         .with_context(|| format!("fetching CDA video page for {id}"))?;
+    if !is_cda_page_url(&final_url) {
+        bail!("CDA page redirected to unsupported destination: {final_url}");
+    }
     if html.contains("Ten film jest dostępny dla użytkowników premium") {
         bail!("CDA video {id} is only available for premium users");
     }
@@ -270,6 +317,12 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
     .await;
     for (href, resolution) in find_quality_links(&html) {
         let url = urljoin(BASE_URL, &href);
+        if !is_cda_page_url(&url) {
+            extractor.warn(&format!(
+                "Skipping quality {resolution} with non-CDA destination: {url}"
+            ));
+            continue;
+        }
         let page_cookie = cda_cookie(extractor, &url);
         let page = if need_confirm_age {
             confirm_age(extractor, &url, &headers, &page_cookie).await
@@ -409,7 +462,21 @@ async fn add_url_formats(
         },
         "m3u8" => match fetch_manifest(extractor, url, headers).await {
             Ok(m3u) => match parse_hls_variants(&m3u, url) {
-                Ok(fs) => formats.extend(fs),
+                Ok(fs) => {
+                    if fs.is_empty() {
+                        // A media playlist has no variants; keep the
+                        // manifest URL as a single format rather than a
+                        // silent failure.
+                        let mut f = Format::new(quality.to_string(), "ts");
+                        f.protocol = "m3u8".to_string();
+                        f.url = Some(url.to_string());
+                        f.manifest_url = Some(url.to_string());
+                        f.format = Some(f.describe());
+                        formats.push(f);
+                    } else {
+                        formats.extend(fs);
+                    }
+                }
                 Err(e) => extractor.warn(&format!(
                     "failed to parse CDA HLS manifest for {quality}: {e}"
                 )),
@@ -480,18 +547,20 @@ async fn cda_get_link(
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                let text = match resp.text().await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        last_err = Some(e.into());
-                        if attempt < retries {
-                            tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1)))
-                                .await;
-                        }
-                        continue;
-                    }
-                };
                 if status < 400 {
+                    let text = match resp.text().await {
+                        Ok(t) => t,
+                        Err(e) => {
+                            last_err = Some(anyhow!("body read failed: {e}"));
+                            if attempt < retries {
+                                tokio::time::sleep(Duration::from_millis(
+                                    500 * (attempt as u64 + 1),
+                                ))
+                                .await;
+                            }
+                            continue;
+                        }
+                    };
                     let v: Value = serde_json::from_str(&text).ok()?;
                     if v.pointer("/result/status").and_then(|s| s.as_str()) != Some("ok") {
                         return None;
@@ -502,7 +571,14 @@ async fn cda_get_link(
                         .filter(|u| u.starts_with("http"))
                         .map(|u| u.to_string());
                 }
-                last_err = Some(anyhow!("HTTP Error {status}: {}", preview(&text)));
+                let msg = match resp.text().await {
+                    Ok(t) => preview(&t),
+                    Err(_) => "<body read failed>".to_string(),
+                };
+                last_err = Some(anyhow!(HttpStatus {
+                    status,
+                    message: msg
+                }));
                 if status < 500 && status != 429 {
                     break;
                 }
@@ -914,9 +990,12 @@ async fn extract_folder(extractor: &mut Extractor, raw: &str) -> Result<Info> {
         parse_folder(raw).ok_or_else(|| anyhow!("could not find a CDA folder in {raw}"))?;
     let headers = page_headers();
     let cookie = cda_cookie(extractor, raw.trim());
-    let (first_html, _) = http_get_page(extractor, raw.trim(), &headers, &cookie)
+    let (first_html, first_final_url) = http_get_page(extractor, raw.trim(), &headers, &cookie)
         .await
         .with_context(|| format!("fetching CDA folder {channel}/{folder_id}"))?;
+    if !is_cda_page_url(&first_final_url) {
+        bail!("CDA folder redirected to unsupported destination: {first_final_url}");
+    }
     let title = meta_content(&first_html, "og:title").or_else(|| find_title(&first_html));
     let mut ids: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -932,13 +1011,10 @@ async fn extract_folder(extractor: &mut Extractor, raw: &str) -> Result<Info> {
         {
             Ok((h, _)) => h,
             Err(e) => {
-                let msg = e.to_string();
+                let status = e.downcast_ref::<HttpStatus>().map(|h| h.status);
                 // A missing page means the end of the folder, not a failure:
                 // normal termination. Any other error propagates.
-                if msg.contains("HTTP Error 404")
-                    || msg.contains("HTTP Error 410")
-                    || msg.contains("HTTP Error 451")
-                {
+                if matches!(status, Some(404 | 410 | 451)) {
                     break;
                 }
                 return Err(e).with_context(|| {

@@ -41,6 +41,7 @@ struct App {
     any_error: bool,
     downloaded_count: usize,
     archive: HashSet<String>,
+    legacy_youtube_ids: HashSet<String>,
     home_dir: PathBuf,
     temp_dir: PathBuf,
     home_template: String,
@@ -217,6 +218,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
 
     // download archive
     let mut archive = HashSet::new();
+    let mut legacy_youtube_ids = HashSet::new();
     if let Some(path) = &opts.download_archive {
         if Path::new(path).exists() {
             if let Ok(text) = tokio::fs::read_to_string(path).await {
@@ -230,7 +232,17 @@ async fn run_inner(opts: Opts) -> Result<i32> {
                     if let Some((site, id)) = line.split_once(' ') {
                         let id = id.trim();
                         if !id.is_empty() {
-                            archive.insert(format!("{site} {id}"));
+                            if site == "youtube" {
+                                // Legacy writer labelled every item
+                                // "youtube", and the line cannot recover
+                                // the true extractor. Keep it exact-only
+                                // for YouTube and record it as a legacy
+                                // YouTube record, never as a wildcard.
+                                archive.insert(format!("youtube {id}"));
+                                legacy_youtube_ids.insert(id.to_string());
+                            } else {
+                                archive.insert(format!("{site} {id}"));
+                            }
                         }
                     } else {
                         archive.insert(line.to_string());
@@ -259,6 +271,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         any_error: false,
         downloaded_count: 0,
         archive,
+        legacy_youtube_ids,
         home_dir,
         temp_dir,
         home_template,
@@ -605,7 +618,7 @@ impl App {
                 }
             }
             let entry = entries[orig_idx].clone();
-            if self.archive.contains(&archive_key(&entry)) || self.archive.contains(&entry.id) {
+            if self.archive_matches(&entry) {
                 self.info(&format!(
                     "[download] {}: has already been downloaded",
                     entry.id
@@ -1594,6 +1607,21 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn archive_matches(&self, info: &Info) -> bool {
+        let label = info.extractor.as_deref().unwrap_or("youtube");
+        if label == "youtube" && self.legacy_youtube_ids.contains(&info.id) {
+            return true;
+        }
+        if self.archive.contains(&archive_key(info)) {
+            return true;
+        }
+        // Bare-id legacy records match every site (ambiguous history).
+        if self.archive.contains(&info.id) {
+            return true;
+        }
+        false
     }
 
     async fn record_archive(&self, info: &Info) {
