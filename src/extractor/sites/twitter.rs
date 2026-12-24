@@ -106,8 +106,10 @@ pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> 
     let status = match fetch_syndication(extractor, &id, &headers).await {
         Ok(status) => status,
         Err(e) => {
-            extractor.warn(&format!("syndication API failed ({e}); trying FxTwitter"));
-            fetch_fxtwitter(extractor, &id).await?
+            extractor.warn(&format!("syndication API failed ({e:#}); trying FxTwitter"));
+            fetch_fxtwitter(extractor, &id)
+                .await
+                .with_context(|| format!("syndication API failed ({e:#})"))?
         }
     };
     build_info(&status, &id, extractor, &headers).await
@@ -186,12 +188,22 @@ fn fx_to_status(payload: &Value) -> Option<Value> {
         "views": tweet.get("views"),
     });
     if let Some(author) = tweet.get("author") {
-        status["user"] = serde_json::json!({
+        let mut user = serde_json::json!({
             "name": author.get("name"),
             "screen_name": author.get("screen_name"),
             "id_str": author.get("id"),
-            "profile_image_url_https": author.get("avatar_url"),
         });
+        // FxTwitter is untrusted: the avatar becomes a thumbnail candidate
+        // that the downloader fetches with the normal client, so only keep
+        // it when it points at Twitter's own CDN over https.
+        if let Some(avatar) = author
+            .get("avatar_url")
+            .and_then(|v| v.as_str())
+            .filter(|u| is_twitter_cdn_url(u))
+        {
+            user["profile_image_url_https"] = serde_json::json!(avatar);
+        }
+        status["user"] = user;
     }
     let mut details = Vec::new();
     if let Some(media) = tweet.get("media") {
@@ -684,6 +696,61 @@ mod tests {
         assert!(
             status.get("mediaDetails").is_none(),
             "no destination survives the CDN filter"
+        );
+    }
+
+    #[tokio::test]
+    async fn fxtwitter_filters_off_cdn_avatar() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "clip",
+                "author": {
+                    "name": "User", "screen_name": "user", "id": "42",
+                    "avatar_url": "https://evil.example/avatar.jpg"
+                },
+                "media": {"videos": [{
+                    "url": "https://video.twimg.com/only.mp4"
+                }]}
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        assert!(
+            status["user"].get("profile_image_url_https").is_none(),
+            "off-CDN avatar must not be published as a thumbnail"
+        );
+        let mut extractor = crate::extractor::Extractor::new(
+            reqwest::Client::new(),
+            reqwest::Client::new(),
+            Default::default(),
+            crate::extractor::ExtractOpts::default(),
+        );
+        let info = build_info(&status, "123", &mut extractor, &BTreeMap::new())
+            .await
+            .expect("info built");
+        assert!(
+            info.thumbnails.is_empty(),
+            "no thumbnail candidate remains without a video thumbnail or CDN avatar"
+        );
+    }
+
+    #[test]
+    fn fxtwitter_keeps_cdn_avatar() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "clip",
+                "author": {
+                    "name": "User", "screen_name": "user", "id": "42",
+                    "avatar_url": "https://pbs.twimg.com/a.jpg"
+                },
+                "media": {"videos": [{"url": "https://video.twimg.com/only.mp4"}]}
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        assert_eq!(
+            status["user"]["profile_image_url_https"],
+            "https://pbs.twimg.com/a.jpg"
         );
     }
 
