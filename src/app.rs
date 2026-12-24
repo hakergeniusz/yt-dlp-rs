@@ -333,6 +333,32 @@ fn archive_key(info: &Info) -> String {
     format!("{label} {}", info.id)
 }
 
+/// Whether a download should be skipped for `info`.
+///
+/// Current records are exact `{extractor} {id}` keys. Legacy bare ids in
+/// the file are ambiguous (old CLI discarded the site label) and match
+/// every site, mirroring the pre-fix behavior. Legacy `youtube {id}`
+/// records match only YouTube videos, preserving the pre-fix YouTube
+/// skip while preventing cross-site misapplication.
+fn archive_matches_set(
+    archive: &HashSet<String>,
+    legacy_youtube_ids: &HashSet<String>,
+    info: &Info,
+) -> bool {
+    let label = info.extractor.as_deref().unwrap_or("youtube");
+    if label == "youtube" && legacy_youtube_ids.contains(&info.id) {
+        return true;
+    }
+    if archive.contains(&archive_key(info)) {
+        return true;
+    }
+    // Bare-id legacy records match every site (ambiguous history).
+    if archive.contains(&info.id) {
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod archive_tests {
     use super::archive_key;
@@ -351,6 +377,95 @@ mod archive_tests {
             ..Default::default()
         };
         assert_eq!(archive_key(&no_extractor), "youtube 57413289");
+    }
+
+    #[test]
+    fn legacy_youtube_records_match_youtube_only() {
+        use std::collections::HashSet;
+        // Old writer stored "youtube {id}" for every site; we can only
+        // attribute it to YouTube.
+        let mut archive = HashSet::new();
+        archive.insert("youtube abc123".to_string());
+        let mut legacy_youtube_ids = HashSet::new();
+        legacy_youtube_ids.insert("abc123".to_string());
+
+        let yt = Info {
+            id: "abc123".to_string(),
+            extractor: Some("youtube".to_string()),
+            ..Default::default()
+        };
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &yt
+        ));
+
+        let cda = Info {
+            id: "abc123".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        assert!(!super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &cda
+        ));
+    }
+
+    #[test]
+    fn bare_legacy_records_match_every_site() {
+        use std::collections::HashSet;
+        let mut archive = HashSet::new();
+        archive.insert("abc123".to_string());
+        let legacy_youtube_ids = HashSet::new();
+        let yt = Info {
+            id: "abc123".to_string(),
+            extractor: Some("youtube".to_string()),
+            ..Default::default()
+        };
+        let cda = Info {
+            id: "abc123".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &yt
+        ));
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &cda
+        ));
+    }
+
+    #[test]
+    fn current_site_records_require_exact_label() {
+        use std::collections::HashSet;
+        let mut archive = HashSet::new();
+        archive.insert("cda abc123".to_string());
+        let legacy_youtube_ids = HashSet::new();
+        let cda = Info {
+            id: "abc123".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        let yt = Info {
+            id: "abc123".to_string(),
+            extractor: Some("youtube".to_string()),
+            ..Default::default()
+        };
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &cda
+        ));
+        assert!(!super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &yt
+        ));
     }
 }
 
@@ -701,9 +816,7 @@ impl App {
 
     async fn process_video(&mut self, mut info: Info) -> Result<Outcome> {
         // archive
-        if !info.id.is_empty()
-            && (self.archive.contains(&archive_key(&info)) || self.archive.contains(&info.id))
-        {
+        if !info.id.is_empty() && self.archive_matches(&info) {
             self.info(&format!(
                 "[download] {}: has already been downloaded",
                 info.id
@@ -1610,18 +1723,7 @@ impl App {
     }
 
     fn archive_matches(&self, info: &Info) -> bool {
-        let label = info.extractor.as_deref().unwrap_or("youtube");
-        if label == "youtube" && self.legacy_youtube_ids.contains(&info.id) {
-            return true;
-        }
-        if self.archive.contains(&archive_key(info)) {
-            return true;
-        }
-        // Bare-id legacy records match every site (ambiguous history).
-        if self.archive.contains(&info.id) {
-            return true;
-        }
-        false
+        archive_matches_set(&self.archive, &self.legacy_youtube_ids, info)
     }
 
     async fn record_archive(&self, info: &Info) {
