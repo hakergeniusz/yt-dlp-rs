@@ -139,7 +139,17 @@ async fn http_get_page(
             Ok(resp) => {
                 let final_url = resp.url().to_string();
                 let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
+                let text = match resp.text().await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        last_err = Some(e.into());
+                        if attempt < retries {
+                            tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1)))
+                                .await;
+                        }
+                        continue;
+                    }
+                };
                 if status < 400 {
                     return Ok((text, final_url));
                 }
@@ -186,7 +196,17 @@ async fn confirm_age(
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
+                let text = match resp.text().await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        last_err = Some(e.into());
+                        if attempt < retries {
+                            tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1)))
+                                .await;
+                        }
+                        continue;
+                    }
+                };
                 if status < 400 {
                     return Ok(text);
                 }
@@ -221,9 +241,17 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
     let age_re = Regex::new(r#"<button[^>]+name="[^"]*age_confirm[^"]*""#).unwrap();
     let need_confirm_age = age_re.is_match(&html);
     if need_confirm_age {
-        html = confirm_age(extractor, &final_url, &headers, &cookie)
-            .await
-            .with_context(|| format!("confirming age for CDA video {id}"))?;
+        // Age confirmation goes to the redirect destination: the synthetic
+        // player cookie plus any jar cookies valid there, selected per
+        // destination, so follow-ups never leak cookies to another host.
+        html = confirm_age(
+            extractor,
+            &final_url,
+            &headers,
+            &cda_cookie(extractor, &final_url),
+        )
+        .await
+        .with_context(|| format!("confirming age for CDA video {id}"))?;
     }
 
     let mut info = build_metadata(&html, &id, raw, need_confirm_age);
@@ -235,7 +263,6 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
         &id,
         &final_url,
         &headers,
-        &cookie,
         "default",
         &mut formats,
         &mut duration,
@@ -243,10 +270,11 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
     .await;
     for (href, resolution) in find_quality_links(&html) {
         let url = urljoin(BASE_URL, &href);
+        let page_cookie = cda_cookie(extractor, &url);
         let page = if need_confirm_age {
-            confirm_age(extractor, &url, &headers, &cookie).await
+            confirm_age(extractor, &url, &headers, &page_cookie).await
         } else {
-            http_get_page(extractor, &url, &headers, &cookie)
+            http_get_page(extractor, &url, &headers, &page_cookie)
                 .await
                 .map(|(h, _)| h)
         };
@@ -258,7 +286,6 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
                     &id,
                     &url,
                     &headers,
-                    &cookie,
                     &resolution,
                     &mut formats,
                     &mut duration,
@@ -294,7 +321,6 @@ async fn extract_formats_from_page(
     video_id: &str,
     page_url: &str,
     headers: &BTreeMap<String, String>,
-    cookie: &str,
     version: &str,
     formats: &mut Vec<Format>,
     duration: &mut Option<f64>,
@@ -325,7 +351,7 @@ async fn extract_formats_from_page(
         .filter(|s| !s.is_empty())
     {
         let url = decode_cda_file(file);
-        push_direct_format(formats, &video_quality, &url);
+        add_url_formats(extractor, formats, &video_quality, &url, headers).await;
     }
     let ts = video.get("ts").cloned().unwrap_or(Value::Null);
     let hash2 = video.get("hash2").cloned().unwrap_or(Value::Null);
@@ -344,46 +370,55 @@ async fn extract_formats_from_page(
             &hash2,
             page_url,
             headers,
-            cookie,
         )
         .await
         else {
             continue;
         };
-        match ext_from_url(&resp_url).as_str() {
-            "mpd" => match fetch_manifest(extractor, &resp_url, headers).await {
-                Ok(mpd) => {
-                    let mut fs = parse_mpd_formats(&mpd, &resp_url, 45);
-                    for f in &mut fs {
-                        if !f.format_id.starts_with("dash-") {
-                            f.format_id = format!("dash-{}", f.format_id);
-                        }
-                        f.format = Some(f.describe());
-                    }
-                    formats.extend(fs);
-                }
-                Err(e) => extractor.warn(&format!(
-                    "failed to fetch CDA DASH manifest for {quality}: {e}"
-                )),
-            },
-            "m3u8" => match fetch_manifest(extractor, &resp_url, headers).await {
-                Ok(m3u) => match parse_hls_variants(&m3u, &resp_url) {
-                    Ok(fs) => formats.extend(fs),
-                    Err(e) => extractor.warn(&format!(
-                        "failed to parse CDA HLS manifest for {quality}: {e}"
-                    )),
-                },
-                Err(e) => extractor.warn(&format!(
-                    "failed to fetch CDA HLS manifest for {quality}: {e}"
-                )),
-            },
-            _ => push_direct_format(formats, quality, &resp_url),
-        }
+        add_url_formats(extractor, formats, quality, &resp_url, headers).await;
     }
     if duration.is_none() {
         if let Some(d) = video.get("duration").and_then(parse_duration_value) {
             *duration = Some(d);
         }
+    }
+}
+
+async fn add_url_formats(
+    extractor: &mut Extractor,
+    formats: &mut Vec<Format>,
+    quality: &str,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) {
+    match ext_from_url(url).as_str() {
+        "mpd" => match fetch_manifest(extractor, url, headers).await {
+            Ok(mpd) => {
+                let mut fs = parse_mpd_formats(&mpd, url, 45);
+                for f in &mut fs {
+                    if !f.format_id.starts_with("dash-") {
+                        f.format_id = format!("dash-{}", f.format_id);
+                    }
+                    f.format = Some(f.describe());
+                }
+                formats.extend(fs);
+            }
+            Err(e) => extractor.warn(&format!(
+                "failed to fetch CDA DASH manifest for {quality}: {e}"
+            )),
+        },
+        "m3u8" => match fetch_manifest(extractor, url, headers).await {
+            Ok(m3u) => match parse_hls_variants(&m3u, url) {
+                Ok(fs) => formats.extend(fs),
+                Err(e) => extractor.warn(&format!(
+                    "failed to parse CDA HLS manifest for {quality}: {e}"
+                )),
+            },
+            Err(e) => extractor.warn(&format!(
+                "failed to fetch CDA HLS manifest for {quality}: {e}"
+            )),
+        },
+        _ => push_direct_format(formats, quality, url),
     }
 }
 
@@ -416,7 +451,6 @@ async fn cda_get_link(
     hash2: &Value,
     page_url: &str,
     headers: &BTreeMap<String, String>,
-    cookie: &str,
 ) -> Option<String> {
     let payload = serde_json::json!({
         "jsonrpc": "2.0",
@@ -426,6 +460,7 @@ async fn cda_get_link(
     });
     let body = serde_json::to_string(&payload).ok()?;
     let url = format!("{BASE_URL}/video/{video_id}");
+    let cookie = cda_cookie(extractor, &url);
     let mut hdrs = headers.clone();
     hdrs.insert("Content-Type".to_string(), "application/json".to_string());
     hdrs.insert("X-Requested-With".to_string(), "XMLHttpRequest".to_string());
@@ -437,7 +472,7 @@ async fn cda_get_link(
         let mut req = extractor
             .http
             .post(&url)
-            .header("Cookie", cookie)
+            .header("Cookie", &cookie)
             .body(body.clone());
         for (k, v) in &hdrs {
             req = req.header(k.as_str(), v.as_str());
@@ -445,7 +480,17 @@ async fn cda_get_link(
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
+                let text = match resp.text().await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        last_err = Some(e.into());
+                        if attempt < retries {
+                            tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1)))
+                                .await;
+                        }
+                        continue;
+                    }
+                };
                 if status < 400 {
                     let v: Value = serde_json::from_str(&text).ok()?;
                     if v.pointer("/result/status").and_then(|s| s.as_str()) != Some("ok") {
@@ -538,6 +583,40 @@ fn attr_value(attrs: &str, name: &str) -> Option<String> {
     re.captures(attrs)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
+}
+
+/// Extract the video ids of the folder listing anchors (thumbnail-link /
+/// link-title-visit), skipping promos and other sidebar links. Handles both
+/// attribute orders.
+pub fn folder_video_ids(html: &str) -> Vec<String> {
+    let re = Regex::new(r"(?s)<a\b([^>]*)>").unwrap();
+    let mut ids = Vec::new();
+    for cap in re.captures_iter(html) {
+        let attrs = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+        if !attrs.contains("/video/") {
+            continue;
+        }
+        let class = attr_value(attrs, "class").unwrap_or_default();
+        let listing = class
+            .split([' ', '\t', '\n', '\r', '"', '\''])
+            .any(|t| t == "thumbnail-link" || t == "link-title-visit");
+        if !listing {
+            continue;
+        }
+        let Some(href) = attr_value(attrs, "href") else {
+            continue;
+        };
+        if let Some(rest) = href.strip_prefix("/video/") {
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+                .collect();
+            if !id.is_empty() {
+                ids.push(id);
+            }
+        }
+    }
+    ids
 }
 
 /// Collect `(href, "NNNp")` quality buttons from an older-style player page.
@@ -701,7 +780,10 @@ fn html_uploader(html: &str) -> Option<String> {
         let Some(pos) = html.find(marker) else {
             continue;
         };
-        let end = html.len().min(pos + 4000);
+        let mut end = html.len().min(pos + 4000);
+        while !html.is_char_boundary(end) {
+            end -= 1;
+        }
         let tail = &html[pos..end];
         if let Some(gt) = tail.find('>') {
             let tag = &tail[..gt];
@@ -836,30 +918,39 @@ async fn extract_folder(extractor: &mut Extractor, raw: &str) -> Result<Info> {
         .await
         .with_context(|| format!("fetching CDA folder {channel}/{folder_id}"))?;
     let title = meta_content(&first_html, "og:title").or_else(|| find_title(&first_html));
-    let link_re = Regex::new(r#"<a[^>]+href="/video/([0-9a-z]+)""#).unwrap();
     let mut ids: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for page in 1..=MAX_FOLDER_PAGES {
         let page_url = format!("{BASE_URL}/{channel}/folder/{folder_id}/vfilm/{page}");
-        let html = match http_get_page(extractor, &page_url, &headers, &cookie).await {
+        let html = match http_get_page(
+            extractor,
+            &page_url,
+            &headers,
+            &cda_cookie(extractor, &page_url),
+        )
+        .await
+        {
             Ok((h, _)) => h,
             Err(e) => {
-                if page == 1 && ids.is_empty() {
-                    return Err(e).with_context(|| {
-                        format!("fetching CDA folder {channel}/{folder_id} page 1")
-                    });
+                let msg = e.to_string();
+                // A missing page means the end of the folder, not a failure:
+                // normal termination. Any other error propagates.
+                if msg.contains("HTTP Error 404")
+                    || msg.contains("HTTP Error 410")
+                    || msg.contains("HTTP Error 451")
+                {
+                    break;
                 }
-                break;
+                return Err(e).with_context(|| {
+                    format!("fetching CDA folder {channel}/{folder_id} page {page}")
+                });
             }
         };
         let mut new_count = 0;
-        for cap in link_re.captures_iter(&html) {
-            if let Some(m) = cap.get(1) {
-                let id = m.as_str().to_string();
-                if seen.insert(id.clone()) {
-                    ids.push(id);
-                    new_count += 1;
-                }
+        for id in folder_video_ids(&html) {
+            if seen.insert(id.clone()) {
+                ids.push(id);
+                new_count += 1;
             }
         }
         if new_count == 0 {
@@ -867,12 +958,9 @@ async fn extract_folder(extractor: &mut Extractor, raw: &str) -> Result<Info> {
         }
     }
     if ids.is_empty() {
-        for cap in link_re.captures_iter(&first_html) {
-            if let Some(m) = cap.get(1) {
-                let id = m.as_str().to_string();
-                if seen.insert(id.clone()) {
-                    ids.push(id);
-                }
+        for id in folder_video_ids(&first_html) {
+            if seen.insert(id.clone()) {
+                ids.push(id);
             }
         }
     }
@@ -995,12 +1083,28 @@ mod tests {
         );
         assert_eq!(info.duration, Some(137.0));
         assert_eq!(info.upload_date.as_deref(), Some("20160220"));
-        assert_eq!(info.timestamp, Some(1455968218));
+        assert_eq!(info.timestamp, Some(1455964618));
         assert_eq!(info.age_limit, Some(0));
         assert_eq!(
             info.thumbnails.first().map(|t| t.url.as_str()),
             Some("https://icdn.2cda.pl/ld.jpg")
         );
+    }
+
+    #[test]
+    fn folder_ids_skip_promo_bar_links() {
+        let html = r#"<a class="cda-bar__link cda-bar__media cda-bar__media--photo" href="/video/33595679fc">promo</a><a href="/video/2898153ad" class="thumbnail-link">a</a><a class="link-title-visit" href="/video/56262642">b</a>"#;
+        let ids = folder_video_ids(html);
+        assert_eq!(ids, vec!["2898153ad".to_string(), "56262642".to_string()]);
+    }
+
+    #[test]
+    fn html_uploader_does_not_panic_on_multibyte_boundary() {
+        let mut html = String::from("<span itemprop=\"author\">");
+        html.push_str(&"x".repeat(3900));
+        html.push('ą');
+        html.push_str("tail");
+        let _ = html_uploader(&html);
     }
 
     #[test]

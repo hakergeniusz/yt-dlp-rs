@@ -225,7 +225,16 @@ async fn run_inner(opts: Opts) -> Result<i32> {
                     if line.is_empty() {
                         continue;
                     }
-                    archive.insert(line.split_whitespace().last().unwrap_or(line).to_string());
+                    // Records are "{extractor} {id}" (per-site identity);
+                    // tolerate legacy bare ids.
+                    if let Some((site, id)) = line.split_once(' ') {
+                        let id = id.trim();
+                        if !id.is_empty() {
+                            archive.insert(format!("{site} {id}"));
+                        }
+                    } else {
+                        archive.insert(line.to_string());
+                    }
                 }
             }
         }
@@ -302,6 +311,34 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         return Ok(2);
     }
     Ok(if app.any_error { 1 } else { 0 })
+}
+
+/// Archive record key: extractor label + id, so a CDA id can never be
+/// confused with a same-id YouTube (or other site) record.
+fn archive_key(info: &Info) -> String {
+    let label = info.extractor.as_deref().unwrap_or("youtube");
+    format!("{label} {}", info.id)
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::archive_key;
+    use crate::model::Info;
+
+    #[test]
+    fn archive_key_includes_extractor() {
+        let info = Info {
+            id: "57413289".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(archive_key(&info), "cda 57413289");
+        let no_extractor = Info {
+            id: "57413289".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(archive_key(&no_extractor), "youtube 57413289");
+    }
 }
 
 fn resolve_simulate(opts: &Opts) -> bool {
@@ -568,7 +605,7 @@ impl App {
                 }
             }
             let entry = entries[orig_idx].clone();
-            if self.archive.contains(&entry.id) {
+            if self.archive.contains(&archive_key(&entry)) || self.archive.contains(&entry.id) {
                 self.info(&format!(
                     "[download] {}: has already been downloaded",
                     entry.id
@@ -651,7 +688,9 @@ impl App {
 
     async fn process_video(&mut self, mut info: Info) -> Result<Outcome> {
         // archive
-        if self.archive.contains(&info.id) && !info.id.is_empty() {
+        if !info.id.is_empty()
+            && (self.archive.contains(&archive_key(&info)) || self.archive.contains(&info.id))
+        {
             self.info(&format!(
                 "[download] {}: has already been downloaded",
                 info.id
@@ -851,7 +890,7 @@ impl App {
         }
         if downloaded_any {
             self.downloaded_count += 1;
-            self.record_archive(&info.id).await;
+            self.record_archive(&info).await;
         }
         // after_dl prints use primary path
         self.run_prints(&info_for_dump, PrintStage::AfterDl, Some(&primary_path))
@@ -1557,7 +1596,7 @@ impl App {
         Ok(())
     }
 
-    async fn record_archive(&self, video_id: &str) {
+    async fn record_archive(&self, info: &Info) {
         if let Some(path) = &self.opts.download_archive {
             use tokio::io::AsyncWriteExt;
             if let Ok(mut file) = tokio::fs::OpenOptions::new()
@@ -1567,7 +1606,7 @@ impl App {
                 .await
             {
                 let _ = file
-                    .write_all(format!("youtube {video_id}\n").as_bytes())
+                    .write_all(format!("{}\n", archive_key(info)).as_bytes())
                     .await;
             }
         }

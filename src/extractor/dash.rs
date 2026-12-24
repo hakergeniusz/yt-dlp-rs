@@ -82,15 +82,34 @@ pub fn parse_mpd_formats(
         let bandwidth: f64 = attr(attrs, "bandwidth")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0);
+        let is_audio = mime.split('/').next() == Some("audio");
         let width = attr(attrs, "width")
             .and_then(|v| v.parse::<i64>().ok())
-            .or_else(|| adaptation.and_then(|a| a.width));
+            .or_else(|| {
+                if is_audio {
+                    None
+                } else {
+                    adaptation.and_then(|a| a.width)
+                }
+            });
         let height = attr(attrs, "height")
             .and_then(|v| v.parse::<i64>().ok())
-            .or_else(|| adaptation.and_then(|a| a.height));
+            .or_else(|| {
+                if is_audio {
+                    None
+                } else {
+                    adaptation.and_then(|a| a.height)
+                }
+            });
         let fps = attr(attrs, "frameRate")
             .and_then(|v| parse_frame_rate(&v))
-            .or_else(|| adaptation.and_then(|a| a.fps));
+            .or_else(|| {
+                if is_audio {
+                    None
+                } else {
+                    adaptation.and_then(|a| a.fps)
+                }
+            });
         let (kind, sub) = match mime.split_once('/') {
             Some((a, b)) => (a.to_string(), b.to_string()),
             None => (mime.clone(), String::new()),

@@ -640,8 +640,9 @@ pub fn annotate_thumbnails(thumbs: &mut [Thumbnail]) {
     }
 }
 
-/// Very small RFC3339 -> epoch conversion for `YYYY-MM-DDTHH:MM:SSZ`.
-/// (Full calendar math via days-from-civil; no chrono dependency.)
+/// Small RFC3339 -> epoch conversion: `YYYY-MM-DDTHH:MM:SS[Z|+HH:MM|-HH:MM]`
+/// (fractional seconds are ignored). Full calendar math via days-from-civil;
+/// no chrono dependency. The offset is subtracted so the result is UTC.
 pub fn parse_rfc3339_approx(s: &str) -> Option<i64> {
     let date = s.get(..10)?;
     let mut it = date.split('-');
@@ -653,8 +654,32 @@ pub fn parse_rfc3339_approx(s: &str) -> Option<i64> {
     let hh: i64 = tit.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     let mm: i64 = tit.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     let ss: i64 = tit.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let offset = tz_offset_seconds(s.get(19..).unwrap_or("")).unwrap_or(0);
     let days = days_from_civil(y, m, d);
-    Some(days * 86400 + hh * 3600 + mm * 60 + ss)
+    Some(days * 86400 + hh * 3600 + mm * 60 + ss - offset)
+}
+
+/// `+HH:MM` / `-HH:MM` / `+HHMM` -> offset seconds (East of UTC).
+fn tz_offset_seconds(rest: &str) -> Option<i64> {
+    let i = rest.find(['+', '-'])?;
+    let core = &rest[i..];
+    let sign: i64 = if core.starts_with('-') { -1 } else { 1 };
+    let digits: Vec<u8> = core
+        .chars()
+        .skip(1)
+        .filter(|c| c.is_ascii_digit())
+        .map(|c| c as u8 - b'0')
+        .collect();
+    if digits.len() < 2 {
+        return Some(0);
+    }
+    let h = (digits[0] * 10 + digits[1]) as i64;
+    let m = if digits.len() >= 4 {
+        (digits[2] * 10 + digits[3]) as i64
+    } else {
+        0
+    };
+    Some(sign * (h * 3600 + m * 60))
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -696,4 +721,29 @@ pub fn check_playable(player: &Value) -> Result<()> {
             format!(" ({sub})")
         }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_rfc3339_approx;
+
+    #[test]
+    fn parses_utc_and_offset_dates() {
+        assert_eq!(
+            parse_rfc3339_approx("2021-11-24T18:17:11Z"),
+            Some(1637777831)
+        );
+        assert_eq!(
+            parse_rfc3339_approx("2016-02-20T11:36:58+01:00"),
+            Some(1455964618)
+        );
+        assert_eq!(
+            parse_rfc3339_approx("2016-02-20T10:36:58Z"),
+            Some(1455964618)
+        );
+        assert_eq!(
+            parse_rfc3339_approx("2016-02-20T10:36:58+00:00"),
+            Some(1455964618)
+        );
+    }
 }
