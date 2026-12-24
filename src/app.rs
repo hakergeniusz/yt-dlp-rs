@@ -125,6 +125,11 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         source_address: opts.source_address.clone(),
     };
     let http = build_client(&http_opts).context("building HTTP client")?;
+    // Fallback APIs (FxTwitter) get a client without `--add-header`
+    // defaults so user headers never reach third parties.
+    let mut clean_http_opts = http_opts.clone();
+    clean_http_opts.extra_headers.clear();
+    let clean_http = build_client(&clean_http_opts).context("building clean HTTP client")?;
     if opts.force_ipv4 || opts.force_ipv6 {
         eprintln!("WARNING: --force-ipv4/--force-ipv6 are accepted but not enforced in v0.1");
     }
@@ -187,7 +192,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         allow_unplayable_formats: opts.allow_unplayable_formats,
     };
     // clone http for extractor (reqwest Client is cheap to clone)
-    let extractor = Extractor::new(http.clone(), jar.clone(), extract_opts);
+    let extractor = Extractor::new(http.clone(), clean_http, jar.clone(), extract_opts);
 
     let (home_dir, temp_dir) = parse_paths(&opts.paths);
     let (home_template, temp_template) = parse_output_templates(&opts.output);

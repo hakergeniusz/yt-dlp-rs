@@ -145,8 +145,10 @@ async fn fetch_fxtwitter(extractor: &mut crate::extractor::Extractor, id: &str) 
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string(),
     );
     let cookie = extractor.cookie_header_for_url(&api);
+    // Header-clean client: `--add-header` values are default headers on
+    // `extractor.http` and must not leak to a third-party fallback API.
     let text = get_text_with_retries(
-        &extractor.http,
+        &extractor.clean_http,
         &api,
         &headers,
         cookie.as_deref(),
@@ -160,6 +162,20 @@ async fn fetch_fxtwitter(extractor: &mut crate::extractor::Extractor, id: &str) 
 
 /// Normalize FxTwitter's JSON into the syndication-style status shape
 /// that `build_info` consumes.
+/// Hosts FxTwitter data may point us at. The fallback JSON is untrusted
+/// input: every URL it contributes (HLS manifest, download target,
+/// thumbnail) must land on Twitter's own CDN over https before we act
+/// on it, or the fallback could steer the extractor at arbitrary hosts.
+fn is_twitter_cdn_url(url: &str) -> bool {
+    match url::Url::parse(url) {
+        Ok(u) => {
+            u.scheme() == "https"
+                && matches!(u.host_str(), Some(h) if h == "twimg.com" || h.ends_with(".twimg.com"))
+        }
+        Err(_) => false,
+    }
+}
+
 fn fx_to_status(payload: &Value) -> Option<Value> {
     let tweet = payload.get("tweet")?;
     let mut status = serde_json::json!({
@@ -187,19 +203,53 @@ fn fx_to_status(payload: &Value) -> Option<Value> {
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
+                // FxTwitter is untrusted: drop any variant that points
+                // off Twitter's CDN before it can reach the manifest
+                // fetcher or the downloader.
+                variants.retain(|v| {
+                    v.get("url")
+                        .and_then(|u| u.as_str())
+                        .is_some_and(is_twitter_cdn_url)
+                });
+                // Progressive MP4s on video.twimg.com carry AAC (probed
+                // 2026-12-23); only silent GIF loops do not. Declaring it
+                // keeps `-f best` able to match these formats.
+                let acodec = if video.get("type").and_then(|v| v.as_str()) == Some("gif") {
+                    "none"
+                } else {
+                    "mp4a.40.2"
+                };
+                for v in variants.iter_mut() {
+                    if v.is_object() {
+                        v["acodec"] = serde_json::json!(acodec);
+                    }
+                }
                 // The documented FxTwitter video object may carry only a
                 // plain `url` (no `variants`); without a video_info entry
                 // build_info would treat the thumbnail as a photo.
                 if variants.is_empty() {
-                    if let Some(url) = video.get("url").and_then(|v| v.as_str()) {
-                        variants
-                            .push(serde_json::json!({ "content_type": "video/mp4", "url": url }));
+                    if let Some(url) = video
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .filter(|u| is_twitter_cdn_url(u))
+                    {
+                        variants.push(serde_json::json!({
+                            "content_type": "video/mp4",
+                            "url": url,
+                            "acodec": acodec,
+                        }));
                     }
                 }
-                if !variants.is_empty() {
-                    detail["video_info"] = serde_json::json!({ "variants": variants });
+                if variants.is_empty() {
+                    // Nothing usable (or nothing on Twitter's CDN): drop
+                    // the media item instead of forwarding foreign URLs.
+                    continue;
                 }
-                if let Some(thumb) = video.get("thumbnail_url") {
+                detail["video_info"] = serde_json::json!({ "variants": variants });
+                if let Some(thumb) = video
+                    .get("thumbnail_url")
+                    .filter(|t| t.as_str().is_some_and(is_twitter_cdn_url))
+                {
                     detail["media_url_https"] = thumb.clone();
                 }
                 details.push(detail);
@@ -207,7 +257,11 @@ fn fx_to_status(payload: &Value) -> Option<Value> {
         }
         if let Some(photos) = media.get("photos").and_then(|v| v.as_array()) {
             for photo in photos {
-                if let Some(url) = photo.get("url") {
+                if let Some(url) = photo
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|u| is_twitter_cdn_url(u))
+                {
                     details.push(serde_json::json!({ "media_url_https": url }));
                 }
             }
@@ -305,9 +359,16 @@ async fn build_info(
                         "mp4",
                     );
                     fmt.vcodec = "avc1.4d0020".to_string();
-                    // Old Twitter MP4 variants are video-only; the HLS
-                    // master below carries audio and is preferred.
-                    fmt.acodec = "none".to_string();
+                    // Syndication's old MP4 variants are video-only; the
+                    // HLS master below carries audio and is preferred.
+                    // FxTwitter-normalized variants declare their audio
+                    // explicitly (set from the media `type`), so `-f
+                    // best` can match the synthesized url-only formats.
+                    fmt.acodec = variant
+                        .get("acodec")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("none")
+                        .to_string();
                     fmt.width = w;
                     fmt.height = h;
                     fmt.tbr = Some(bitrate as f64 / 1000.0);
@@ -565,5 +626,120 @@ mod tests {
         assert_eq!(variants.len(), 1);
         assert_eq!(variants[0]["content_type"], "video/mp4");
         assert_eq!(variants[0]["url"], "https://video.twimg.com/only.mp4");
+    }
+
+    #[test]
+    fn fxtwitter_drops_non_cdn_destinations() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "hostile",
+                "author": {"name": "User", "screen_name": "user", "id": "42"},
+                "media": {
+                    "videos": [{
+                        "url": "https://evil.example/steal.mp4",
+                        "thumbnail_url": "https://evil.example/t.jpg",
+                        "variants": [
+                            {"content_type": "video/mp4", "url": "https://evil.example/v.mp4"},
+                            {"content_type": "video/mp4", "url": "https://video.twimg.com/ok.mp4"}
+                        ]
+                    }],
+                    "photos": [{"url": "https://evil.example/p.jpg"}]
+                }
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        let details = status["mediaDetails"]
+            .as_array()
+            .expect("mediaDetails present");
+        assert_eq!(details.len(), 1, "hostile photo dropped, CDN video kept");
+        let variants = details[0]["video_info"]["variants"]
+            .as_array()
+            .expect("variants");
+        assert_eq!(variants.len(), 1, "off-CDN variant dropped");
+        assert_eq!(variants[0]["url"], "https://video.twimg.com/ok.mp4");
+        assert_eq!(
+            variants[0]["acodec"], "mp4a.40.2",
+            "modern twimg MP4 declared muxed"
+        );
+        assert!(
+            details[0].get("media_url_https").is_none(),
+            "off-CDN thumbnail dropped"
+        );
+    }
+
+    #[test]
+    fn fxtwitter_hostile_url_only_video_is_dropped() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "hostile",
+                "media": {"videos": [{
+                    "url": "https://evil.example/steal.mp4",
+                    "thumbnail_url": "https://evil.example/t.jpg"
+                }]}
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        assert!(
+            status.get("mediaDetails").is_none(),
+            "no destination survives the CDN filter"
+        );
+    }
+
+    #[test]
+    fn fxtwitter_gif_url_only_stays_audio_less() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "loop",
+                "media": {"videos": [{
+                    "type": "gif",
+                    "url": "https://video.twimg.com/tweet_video/x.mp4"
+                }]}
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        let variants = status["mediaDetails"][0]["video_info"]["variants"]
+            .as_array()
+            .expect("variants");
+        assert_eq!(variants[0]["acodec"], "none", "silent GIF has no audio");
+    }
+
+    #[tokio::test]
+    async fn fxtwitter_url_only_video_is_selectable_as_best() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "tweet": {
+                "text": "clip",
+                "author": {"name": "User", "screen_name": "user", "id": "42"},
+                "media": {"videos": [{
+                    "type": "video",
+                    "url": "https://video.twimg.com/amplify_video/1/vid/640x360/x.mp4",
+                    "thumbnail_url": "https://pbs.twimg.com/t.jpg"
+                }]}
+            }
+        });
+        let status = fx_to_status(&payload).expect("tweet present");
+        let mut extractor = crate::extractor::Extractor::new(
+            reqwest::Client::new(),
+            reqwest::Client::new(),
+            Default::default(),
+            crate::extractor::ExtractOpts::default(),
+        );
+        let info = build_info(&status, "123", &mut extractor, &BTreeMap::new())
+            .await
+            .expect("info built");
+        let fmt = info
+            .formats
+            .iter()
+            .find(|f| {
+                f.url.as_deref()
+                    == Some("https://video.twimg.com/amplify_video/1/vid/640x360/x.mp4")
+            })
+            .expect("synthesized format present");
+        assert_eq!(fmt.acodec, "mp4a.40.2", "modern twimg MP4 carries AAC");
+        crate::format_select::select(&info.formats, "best")
+            .expect("-f best must match the synthesized muxed mp4");
     }
 }
