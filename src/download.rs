@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,8 @@ pub struct DownloadOpts {
     pub rate_limit_bps: Option<u64>,
     pub no_progress: bool,
     pub quiet: bool,
+    pub progress_template: Option<String>,
+    pub progress_delta: f64,
     pub cookie_header: Option<String>,
     pub headers: BTreeMap<String, String>,
 }
@@ -36,6 +38,8 @@ impl Default for DownloadOpts {
             rate_limit_bps: None,
             no_progress: false,
             quiet: false,
+            progress_template: None,
+            progress_delta: 0.4,
             cookie_header: None,
             headers: BTreeMap::new(),
         }
@@ -48,12 +52,183 @@ fn part_path(dest: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-pub fn make_progress(total: Option<u64>, label: &str, no_progress: bool) -> ProgressBar {
+/// Renders upstream-style `--progress-template` lines on stdout so callers
+/// that parse `[dl] pct|speed|eta` (e.g. RustTube) get the same progress
+/// stream as yt-dlp. Shared across parallel range tasks by `Arc`.
+#[derive(Debug, Clone, Copy)]
+struct ProgressState {
+    last: Option<Instant>,
+    first_pos: u64,
+    start: Instant,
+    last_pos: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ProgressLine {
+    template: String,
+    delta: Duration,
+    state: std::sync::Arc<std::sync::Mutex<ProgressState>>,
+}
+
+impl ProgressLine {
+    fn emit(&self, pos: u64, total: Option<u64>, final_line: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let first = state.first_pos.min(pos);
+        if state.last_pos >= pos && !(final_line && total.is_some_and(|t| state.last_pos < t)) {
+            return;
+        }
+        if let Some(last) = state.last {
+            if now.duration_since(last) < self.delta && total.is_none_or(|t| pos < t) && !final_line
+            {
+                return;
+            }
+        }
+        let start = state.start;
+        *state = ProgressState {
+            last: Some(now),
+            first_pos: first,
+            start,
+            last_pos: pos,
+        };
+        let elapsed = now.duration_since(start);
+        let bytes = pos.saturating_sub(first);
+        let speed = bytes as f64 / elapsed.as_secs_f64().max(0.001);
+        let line = render_progress(&self.template, pos, total, speed, elapsed);
+        println!("{line}");
+    }
+}
+
+fn render_progress(
+    tmpl: &str,
+    pos: u64,
+    total: Option<u64>,
+    speed: f64,
+    elapsed: Duration,
+) -> String {
+    let pct = total.map_or(0.0, |t| (pos as f64 / t as f64) * 100.0);
+    let remaining = total
+        .filter(|t| *t > pos && speed > 0.0)
+        .map(|t| Duration::from_secs_f64((t - pos) as f64 / speed));
+    let mut out = tmpl.to_string();
+    for (key, val) in [
+        ("progress._percent_str", format!("{pct:.1}%")),
+        (
+            "progress._speed_str",
+            if speed > 0.0 {
+                format!("{}/s", human_bytes(speed))
+            } else {
+                "unknown".into()
+            },
+        ),
+        (
+            "progress._eta_str",
+            remaining
+                .map(format_duration)
+                .unwrap_or_else(|| "00:00".into()),
+        ),
+        ("progress._elapsed_str", format_duration(elapsed)),
+        ("progress.downloaded_bytes", pos.to_string()),
+        ("progress.total_bytes", total.unwrap_or(0).to_string()),
+    ] {
+        out = out.replace(&format!("%({key})s"), &val);
+    }
+    out
+}
+
+fn human_bytes(n: f64) -> String {
+    let mut v = n;
+    for unit in ["B", "KiB", "MiB", "GiB"] {
+        if v < 1024.0 || unit == "GiB" {
+            return format!("{v:.2}{unit}");
+        }
+        v /= 1024.0;
+    }
+    String::new()
+}
+
+fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+/// Progress handle that drives indicatif or an upstream-compatible stdout
+/// template depending on the options. All call sites use the same methods.
+#[derive(Clone)]
+pub struct Progress {
+    bar: Option<ProgressBar>,
+    line: Option<ProgressLine>,
+    total: Option<u64>,
+    pos: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Progress {
+    pub fn set_position(&self, pos: u64) {
+        self.pos.store(pos, std::sync::atomic::Ordering::Relaxed);
+        if let Some(bar) = &self.bar {
+            bar.set_position(pos);
+        }
+        if let Some(line) = &self.line {
+            line.emit(pos, self.total, false);
+        }
+    }
+    pub fn inc(&self, n: u64) {
+        let pos = self.pos.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+        if let Some(bar) = &self.bar {
+            bar.inc(n);
+        }
+        if let Some(line) = &self.line {
+            line.emit(pos, self.total, false);
+        }
+    }
+    pub fn finish_and_clear(&self) {
+        if let Some(bar) = &self.bar {
+            bar.finish_and_clear();
+        }
+        if let Some(line) = &self.line {
+            if let Some(t) = self.total {
+                line.emit(t, self.total, true);
+            }
+        }
+    }
+}
+
+pub fn make_progress(total: Option<u64>, label: &str, opts: &DownloadOpts) -> Progress {
+    if let Some(raw) = &opts.progress_template {
+        // Upstream syntax is "KEY:TEMPLATE" (e.g. "download:[dl] ...").
+        let template = raw
+            .split_once(':')
+            .map(|(_, t)| t)
+            .unwrap_or(raw)
+            .to_string();
+        let now = Instant::now();
+        let line = ProgressLine {
+            template,
+            delta: Duration::from_secs_f64(opts.progress_delta.max(0.0)),
+            state: std::sync::Arc::new(std::sync::Mutex::new(ProgressState {
+                last: None,
+                first_pos: u64::MAX,
+                start: now,
+                last_pos: 0,
+            })),
+        };
+        return Progress {
+            bar: None,
+            line: Some(line),
+            total,
+            pos: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        };
+    }
     let pb = match total {
         Some(t) if t > 0 => ProgressBar::new(t),
         _ => ProgressBar::new_spinner(),
     };
-    if no_progress {
+    if opts.no_progress || opts.quiet {
         pb.set_draw_target(indicatif::ProgressDrawTarget::hidden());
     } else {
         pb.set_style(
@@ -64,7 +239,12 @@ pub fn make_progress(total: Option<u64>, label: &str, no_progress: bool) -> Prog
     }
     pb.set_message(label.to_string());
     pb.enable_steady_tick(Duration::from_millis(200));
-    pb
+    Progress {
+        bar: Some(pb),
+        line: None,
+        total,
+        pos: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    }
 }
 
 /// Per-second window rate limiter shared by the single-stream and
@@ -234,11 +414,7 @@ async fn download_http_once(
                 .context("creating .part file")?;
             (f, 0u64, resp.content_length())
         };
-    let pb = make_progress(
-        total,
-        &format!("[download] {}", dest.display()),
-        opts.no_progress || opts.quiet,
-    );
+    let pb = make_progress(total, &format!("[download] {}", dest.display()), opts);
     pb.set_position(downloaded);
     let mut stream = resp.bytes_stream();
     let mut limiter = RateLimiter::new(opts.rate_limit_bps);
@@ -316,7 +492,7 @@ async fn download_range_to_file(
     end: u64,
     path: &Path,
     opts: &DownloadOpts,
-    pb: &ProgressBar,
+    pb: &Progress,
 ) -> Result<u64> {
     let mut attempt = 0usize;
     loop {
@@ -407,11 +583,7 @@ async fn download_http_ranges(
     range_size: u64,
 ) -> Result<u64> {
     let ranges = build_ranges(total, range_size);
-    let pb = make_progress(
-        Some(total),
-        &format!("[download] {}", dest.display()),
-        opts.no_progress || opts.quiet,
-    );
+    let pb = make_progress(Some(total), &format!("[download] {}", dest.display()), opts);
     let chunk_paths: Vec<PathBuf> = ranges
         .iter()
         .map(|(i, _, _)| with_suffix(part, &format!(".chunk{i}")))
@@ -758,11 +930,7 @@ pub async fn download_hls(
         .await
         .with_context(|| format!("creating {}", part.display()))?;
     let total = segments.len() as u64;
-    let pb = make_progress(
-        Some(total),
-        &format!("[download] {}", dest.display()),
-        opts.no_progress || opts.quiet,
-    );
+    let pb = make_progress(Some(total), &format!("[download] {}", dest.display()), opts);
     let mut written: u64 = 0;
     let mut key_cache: std::collections::HashMap<String, Vec<u8>> =
         std::collections::HashMap::new();
@@ -942,5 +1110,25 @@ mod tests {
         let started = std::time::Instant::now();
         limiter.throttle(2000).await;
         assert!(started.elapsed().as_millis() >= 900);
+    }
+
+    #[test]
+    fn progress_template_renders_upstream_fields() {
+        let tmpl = "[dl] %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s";
+        let out = render_progress(tmpl, 50, Some(100), 1024.0, Duration::from_secs(10));
+        assert!(out.starts_with("[dl] 50.0%|1.00KiB/s|"), "{out}");
+        assert!(!out.contains("%("), "{out}");
+    }
+
+    #[test]
+    fn progress_template_handles_unknown_total() {
+        let out = render_progress(
+            "[dl] %(progress._percent_str)s|%(progress._speed_str)s",
+            0,
+            None,
+            0.0,
+            Duration::ZERO,
+        );
+        assert_eq!(out, "[dl] 0.0%|unknown");
     }
 }
