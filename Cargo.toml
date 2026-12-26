@@ -1,6 +1,6 @@
 [package]
 name = "yt-dlp-rs"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "A standalone Rust media downloader in the spirit of yt-dlp - YouTube, Twitter/X, Reddit, Instagram, Pinterest, Bluesky, TikTok, Vimeo, Mastodon, Twitch, Dailymotion, SoundCloud, Bandcamp, PeerTube, Internet Archive, Wikimedia Commons, Kick, Snapchat, Telegram, Tumblr, Bilibili, Rumble, NicoNico, Audius, Mixcloud and CDA, no Python, no yt-dlp dependency"

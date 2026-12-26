@@ -238,6 +238,27 @@ channel, duration and view_count match; our 12 direct-URL format ids are a
 subset of upstream's 24, whose extras are DRC variants and SABR/low-quality
 slots not exposed by our direct-URL clients. No action.
 
+### 0.6.4 (2026-12-26) - CDA extractor, Instagram Relay, Twitter fallback
+
+- CDA (cda.pl) video, embed and mobile URLs plus folder playlists via the
+  vfilm player page and videoGetLink JSON-RPC, with MPD/HLS/direct
+  resolution, multipart age_confirm, OpenGraph + JSON-LD metadata, and
+  per-destination cookie scoping (cookies only for HTTPS cda.pl hosts;
+  downloader now scopes cookies per request URL including HLS segments,
+  variants, init sections and keys).
+- Instagram now parses the post page's `xig_polaris_media` Relay JSON
+  (posts, reels, silent reels, carousels) instead of the dead embed page,
+  with Instagram Referer headers on media formats.
+- Twitter/X FxTwitter fallback when the syndication API returns 403;
+  fallback URLs restricted to https *.twimg.com and a header-clean client.
+- Reddit reports auth/block pages and 401/403/429 responses with an
+  actionable `--cookies` hint instead of a JSON parse error.
+- Portable Linux/macOS AMD64/ARM64 `install.sh`, plus a tag-triggered
+  release workflow that builds and publishes all four targets with
+  SHA-256 sidecars.
+- Upstream yt-dlp re-check on 2026-12-26: latest release still 2026.12.12,
+  master's 8 new commits have no supported-site or client-version changes.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
