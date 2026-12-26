@@ -202,6 +202,25 @@ Re-checked upstream yt-dlp again on 2026-12-15: installed upstream
 - `--force-ipv4` / `--force-ipv6` bind outgoing sockets to the
   matching address family instead of only warning.
 
+### Upstream re-check (2026-12-26)
+
+Latest upstream release is still `2026.12.12` (published 2026-12-13); no new
+release since the 2026-12-15 re-check. `master` is 16 commits ahead of that
+tag (last commit 2026-12-22), 8 of them new since the previous review:
+
+- Deprecation of output templates without an extension (#18277): our
+  `effective_template` always appends `.%(ext)s`, so no action.
+- `curl_cffi` 0.17.1 adjustment, dependency/dev-dependency bumps
+  (urllib3 2.8.1, deno 2.9.10, PyInstaller, dev deps), minimum glibc
+  notice for Linux binaries, and making PhantomJS opt-in for three
+  unsupported extractors. No YouTube client-version or supported-site
+  extractor changes.
+
+Live differential against upstream `2026.12.12` on `jNQXAC9IVRw`: title,
+channel, duration and view_count match; our 12 direct-URL format ids are a
+subset of upstream's 24, whose extras are DRC variants and SABR/low-quality
+slots not exposed by our direct-URL clients. No action.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
