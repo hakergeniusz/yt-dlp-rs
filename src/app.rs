@@ -215,6 +215,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
             .filter(|_| !opts.no_progress && (opts.progress || !quiet))
             .cloned(),
         progress_delta: opts.progress_delta.unwrap_or(0.4),
+        cookie_jar: Some(std::sync::Arc::new(jar.clone())),
         cookie_header: jar.header_for(&url::Url::parse("https://www.youtube.com/").unwrap()),
         headers: extra_headers,
     };

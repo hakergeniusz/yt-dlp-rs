@@ -24,16 +24,38 @@ pub fn is_cda_host(host: &str) -> bool {
     host == "cda.pl" || host.ends_with(".cda.pl")
 }
 
-/// Whether a page URL stays on CDA's own hosts. Follow-up requests must
-/// not leave CDA, even if the page itself links or redirects elsewhere.
+/// Whether a page URL stays on CDA's own HTTPS hosts. Follow-up requests
+/// must not leave CDA, even if the page itself links or redirects elsewhere.
 fn is_cda_page_url(url: &str) -> bool {
+    is_cda_https_url(url)
+}
+
+fn is_cda_https_url(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return false;
     };
-    if !matches!(u.scheme(), "http" | "https") {
+    if u.scheme() != "https" {
         return false;
     }
     is_cda_host(&u.host_str().unwrap_or("").to_ascii_lowercase())
+}
+
+/// Upgrade an HTTP CDA URL to HTTPS so cookies are never sent in
+/// plaintext; reject non-CDA hosts and other schemes.
+fn normalize_cda_https(url: &str) -> Result<String> {
+    let mut u = url::Url::parse(url.trim()).with_context(|| format!("invalid CDA URL: {url}"))?;
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    if !is_cda_host(&host) {
+        bail!("not a CDA host: {url}");
+    }
+    if u.scheme() == "http" {
+        u.set_scheme("https")
+            .map_err(|_| anyhow!("could not upgrade CDA URL to HTTPS: {url}"))?;
+    }
+    if u.scheme() != "https" {
+        bail!("unsupported CDA URL scheme: {url}");
+    }
+    Ok(u.to_string())
 }
 
 fn valid_video_id(s: &str) -> bool {
@@ -116,9 +138,19 @@ fn page_headers() -> BTreeMap<String, String> {
     h
 }
 
+/// Jar cookies for CDA's own HTTPS hosts only. A page or JSON-RPC response
+/// must never make the extractor authenticate to an unrelated service with
+/// that service's imported cookies.
+fn cda_jar_cookie(extractor: &Extractor, url: &str) -> Option<String> {
+    if !is_cda_https_url(url) {
+        return None;
+    }
+    extractor.cookie_header_for_url(url)
+}
+
 fn cda_cookie(extractor: &Extractor, url: &str) -> String {
     let mut parts = Vec::new();
-    if let Some(c) = extractor.cookie_header_for_url(url) {
+    if let Some(c) = cda_jar_cookie(extractor, url) {
         if !c.split(';').any(|p| p.trim().starts_with("cda.player=")) {
             parts.push(c);
         } else {
@@ -316,13 +348,15 @@ pub async fn extract_video(extractor: &mut Extractor, raw: &str) -> Result<Info>
     )
     .await;
     for (href, resolution) in find_quality_links(&html) {
-        let url = urljoin(BASE_URL, &href);
-        if !is_cda_page_url(&url) {
-            extractor.warn(&format!(
-                "Skipping quality {resolution} with non-CDA destination: {url}"
-            ));
-            continue;
-        }
+        let url = match normalize_cda_https(&urljoin(BASE_URL, &href)) {
+            Ok(u) => u,
+            Err(_) => {
+                extractor.warn(&format!(
+                    "Skipping quality {resolution} with non-CDA destination: {href}"
+                ));
+                continue;
+            }
+        };
         let page_cookie = cda_cookie(extractor, &url);
         let page = if need_confirm_age {
             confirm_age(extractor, &url, &headers, &page_cookie).await
@@ -471,6 +505,12 @@ async fn add_url_formats(
                         f.protocol = "m3u8".to_string();
                         f.url = Some(url.to_string());
                         f.manifest_url = Some(url.to_string());
+                        // Codecs are not known without parsing the segments,
+                        // but the streams are present: mark them as
+                        // video+audio so the format selectors accept this
+                        // fallback (H.264/AAC TS is CDA's HLS output).
+                        f.vcodec = "avc1".to_string();
+                        f.acodec = "mp4a.40.2".to_string();
                         f.format = Some(f.describe());
                         formats.push(f);
                     } else {
@@ -498,7 +538,7 @@ async fn fetch_manifest(
     if let Some(ua) = headers.get("User-Agent") {
         hdrs.insert("User-Agent".to_string(), ua.clone());
     }
-    let cookie = extractor.cookie_header_for_url(url);
+    let cookie = cda_jar_cookie(extractor, url);
     get_text_with_retries(
         &extractor.http,
         url,
@@ -988,9 +1028,10 @@ pub fn build_metadata(html: &str, id: &str, raw: &str, need_confirm_age: bool) -
 async fn extract_folder(extractor: &mut Extractor, raw: &str) -> Result<Info> {
     let (channel, folder_id) =
         parse_folder(raw).ok_or_else(|| anyhow!("could not find a CDA folder in {raw}"))?;
+    let folder_url = normalize_cda_https(raw)?;
     let headers = page_headers();
-    let cookie = cda_cookie(extractor, raw.trim());
-    let (first_html, first_final_url) = http_get_page(extractor, raw.trim(), &headers, &cookie)
+    let cookie = cda_cookie(extractor, &folder_url);
+    let (first_html, first_final_url) = http_get_page(extractor, &folder_url, &headers, &cookie)
         .await
         .with_context(|| format!("fetching CDA folder {channel}/{folder_id}"))?;
     if !is_cda_page_url(&first_final_url) {
@@ -1202,5 +1243,30 @@ mod tests {
         assert_eq!(f.height, Some(480));
         assert!(f.is_muxed());
         assert_eq!(f.ext, "mp4");
+    }
+
+    #[test]
+    fn cookies_only_attach_to_cda_https_hosts() {
+        assert!(is_cda_https_url("https://www.cda.pl/video/abc"));
+        assert!(is_cda_https_url("https://vcze201.cda.pl/a/b.mp4"));
+        // HTTP is rejected so cookies are never sent in plaintext.
+        assert!(!is_cda_https_url("http://www.cda.pl/video/abc"));
+        // Third-party hosts never qualify for jar cookies from CDA code.
+        assert!(!is_cda_https_url("https://example.com/manifest.mpd"));
+        assert!(!is_cda_https_url("https://notcda.pl/x"));
+    }
+
+    #[test]
+    fn normalizes_cda_urls_to_https() {
+        assert_eq!(
+            normalize_cda_https("http://www.cda.pl/alice/folder/1/vfilm").unwrap(),
+            "https://www.cda.pl/alice/folder/1/vfilm"
+        );
+        assert_eq!(
+            normalize_cda_https("https://m.cda.pl/video/abc").unwrap(),
+            "https://m.cda.pl/video/abc"
+        );
+        assert!(normalize_cda_https("https://example.com/folder/1").is_err());
+        assert!(normalize_cda_https("ftp://www.cda.pl/file").is_err());
     }
 }
