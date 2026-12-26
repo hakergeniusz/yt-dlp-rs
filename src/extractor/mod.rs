@@ -248,6 +248,9 @@ impl Default for ExtractOpts {
 
 pub struct Extractor {
     pub http: reqwest::Client,
+    /// Same as `http` but without `--add-header` default headers, for
+    /// third-party fallback APIs (FxTwitter) that must not receive them.
+    pub clean_http: reqwest::Client,
     pub jar: CookieJar,
     pub opts: ExtractOpts,
     solver: Option<signature::PlayerSolver>,
@@ -258,9 +261,15 @@ pub struct Extractor {
 }
 
 impl Extractor {
-    pub fn new(http: reqwest::Client, jar: CookieJar, opts: ExtractOpts) -> Self {
+    pub fn new(
+        http: reqwest::Client,
+        clean_http: reqwest::Client,
+        jar: CookieJar,
+        opts: ExtractOpts,
+    ) -> Self {
         Self {
             http,
+            clean_http,
             jar,
             opts,
             solver: None,
