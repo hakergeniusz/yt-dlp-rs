@@ -123,6 +123,8 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         no_check_certificate: opts.no_check_certificates,
         timeout_secs: 30,
         source_address: opts.source_address.clone(),
+        force_ipv4: opts.force_ipv4,
+        force_ipv6: opts.force_ipv6,
     };
     let http = build_client(&http_opts).context("building HTTP client")?;
     // Fallback APIs (FxTwitter) get a client without `--add-header`
@@ -130,8 +132,8 @@ async fn run_inner(opts: Opts) -> Result<i32> {
     let mut clean_http_opts = http_opts.clone();
     clean_http_opts.extra_headers.clear();
     let clean_http = build_client(&clean_http_opts).context("building clean HTTP client")?;
-    if opts.force_ipv4 || opts.force_ipv6 {
-        eprintln!("WARNING: --force-ipv4/--force-ipv6 are accepted but not enforced in v0.1");
+    if opts.force_ipv4 && opts.force_ipv6 {
+        eprintln!("WARNING: --force-ipv4 and --force-ipv6 are mutually exclusive; using IPv4");
     }
     if !opts.impersonate.is_empty() {
         eprintln!(
@@ -209,8 +211,14 @@ async fn run_inner(opts: Opts) -> Result<i32> {
             .unwrap_or(8)
             .max(1),
         rate_limit_bps: opts.limit_rate.as_deref().and_then(parse_bytes),
-        no_progress: opts.no_progress || quiet,
+        no_progress: opts.no_progress || (quiet && !opts.progress),
         quiet,
+        progress_template: opts
+            .progress_template
+            .last()
+            .filter(|_| !opts.no_progress && (opts.progress || !quiet))
+            .cloned(),
+        progress_delta: opts.progress_delta.unwrap_or(0.4),
         cookie_header: jar.header_for(&url::Url::parse("https://www.youtube.com/").unwrap()),
         headers: extra_headers,
     };

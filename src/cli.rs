@@ -25,6 +25,9 @@ pub struct Opts {
     /// Continue on error (for playlist entries and multiple URLs).
     #[arg(short = 'i', long)]
     pub ignore_errors: bool,
+    /// Do not fail when an info dict has no downloadable formats.
+    #[arg(long)]
+    pub ignore_no_formats_error: bool,
     /// Abort on first error even for playlist entries.
     #[arg(long)]
     pub abort_on_error: bool,
@@ -90,6 +93,10 @@ pub struct Opts {
     /// Number of fragment download retries.
     #[arg(long, value_name = "RETRIES")]
     pub fragment_retries: Option<String>,
+    /// Chunk size for HTTP range requests, e.g. 10M (accepted for
+    /// compatibility; ranged downloads use bounded 10 MiB chunks).
+    #[arg(long, value_name = "SIZE")]
+    pub http_chunk_size: Option<String>,
     /// Number of retries for accessing files (no-op, accepted).
     #[arg(long, value_name = "RETRIES")]
     pub file_access_retries: Option<String>,
@@ -236,6 +243,18 @@ pub struct Opts {
     /// Do not print a progress bar (to stderr).
     #[arg(long)]
     pub no_progress: bool,
+    /// Print progress (accepted for compatibility; enabled by default unless
+    /// --no-progress or --quiet is set).
+    #[arg(long)]
+    pub progress: bool,
+    /// Minimum interval in seconds between progress updates.
+    #[arg(long, value_name = "SECONDS")]
+    pub progress_delta: Option<f64>,
+    /// Custom progress line template, e.g.
+    /// "download:[dl] %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".
+    /// Rendered to stdout when set, matching upstream's --progress-template.
+    #[arg(long, value_name = "TEMPLATE")]
+    pub progress_template: Vec<String>,
     /// Print progress on a new line each update (accepted; indicatif default).
     #[arg(long)]
     pub newline: bool,
@@ -508,6 +527,7 @@ pub fn parse_print_spec(s: &str) -> (PrintWhen, String) {
     const WHENS: &[(&str, PrintWhen)] = &[
         ("before_dl", PrintWhen::BeforeDl),
         ("after_dl", PrintWhen::AfterDl),
+        ("after_move", PrintWhen::AfterDl),
         ("video", PrintWhen::Video),
         ("infojson", PrintWhen::InfoJson),
         ("filename", PrintWhen::Filename),
@@ -596,6 +616,9 @@ mod tests {
         let (w, t) = parse_print_spec("after_dl:%(filepath)s");
         assert_eq!(w, PrintWhen::AfterDl);
         assert_eq!(t, "%(filepath)s");
+        let (w, t) = parse_print_spec("after_move:filepath");
+        assert_eq!(w, PrintWhen::AfterDl);
+        assert_eq!(t, "filepath");
         let (w, t) = parse_print_spec("title");
         assert_eq!(w, PrintWhen::BeforeDl);
         assert_eq!(t, "title");

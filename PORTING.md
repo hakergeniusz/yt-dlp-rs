@@ -188,6 +188,20 @@ Re-checked upstream yt-dlp again on 2026-12-15: installed upstream
   - YoutubeDL format filtering of numeric string values (#18210,
     #18211): edge-case parity only. No action.
 
+### 0.6.3 (2026-12-25) - CLI compatibility for external callers
+
+- Accepts the yt-dlp flags used by RustTube's downloader backend:
+  `--ignore-no-formats-error`, `--progress`, `--progress-delta`,
+  `--progress-template` and `--http-chunk-size`.
+- `--progress-template` renders `%(progress._percent_str)s`,
+  `%(progress._speed_str)s` and `%(progress._eta_str)s` to stdout as
+  `[dl] pct|speed|eta` lines, overriding `--print`'s implicit quiet mode
+  when `--progress` is present.
+- `--print after_move:filepath` resolves as an after-download print
+  instead of simulating and printing `NA`.
+- `--force-ipv4` / `--force-ipv6` bind outgoing sockets to the
+  matching address family instead of only warning.
+
 ## Follow-ups for reviewers
 
 - Re-check client versions in `clients.rs` when extraction regresses;
