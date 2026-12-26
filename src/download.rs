@@ -25,6 +25,11 @@ pub struct DownloadOpts {
     pub progress_template: Option<String>,
     pub progress_delta: f64,
     pub cookie_header: Option<String>,
+    /// Cookie jar used to resolve cookies per request URL. When set, every
+    /// request (including HLS variants, segments, init sections and keys)
+    /// gets only the cookies scoped to its own URL instead of reusing the
+    /// manifest's cookie header for destinations it does not cover.
+    pub cookie_jar: Option<std::sync::Arc<crate::net::CookieJar>>,
     pub headers: BTreeMap<String, String>,
 }
 
@@ -41,9 +46,19 @@ impl Default for DownloadOpts {
             progress_template: None,
             progress_delta: 0.4,
             cookie_header: None,
+            cookie_jar: None,
             headers: BTreeMap::new(),
         }
     }
+}
+
+/// Cookies to attach to a request for `url`. With a cookie jar, scope is
+/// re-checked for every destination (including playlist-selected URLs).
+fn cookie_for(opts: &DownloadOpts, url: &str) -> Option<String> {
+    if let Some(jar) = &opts.cookie_jar {
+        return url::Url::parse(url).ok().and_then(|u| jar.header_for(&u));
+    }
+    opts.cookie_header.clone()
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -347,9 +362,10 @@ async fn download_http_once(
     // well as open-ended ranges. The parallel path itself stays
     // unlimited-only; the chunked path honors -r in its range loop.
     if resume_from == 0 {
-        if let Some(total) = probe_total(client, url, &opts.headers, opts.cookie_header.as_deref())
-            .await
-            .filter(|t| *t > 0)
+        if let Some(total) =
+            probe_total(client, url, &opts.headers, cookie_for(opts, url).as_deref())
+                .await
+                .filter(|t| *t > 0)
         {
             if total > 4 * 1024 * 1024
                 && opts.concurrent_fragments > 1
@@ -366,15 +382,16 @@ async fn download_http_once(
     for (k, v) in &opts.headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    if let Some(c) = &opts.cookie_header {
+    if let Some(c) = cookie_for(opts, url) {
         req = req.header("Cookie", c.as_str());
     }
     if resume_from > 0 {
         // Prefer a bounded end when the total is known: some CDNs reject
         // open-ended ranges (Bilibili upos; upstream yt-dlp #18203).
-        let bounded_total = probe_total(client, url, &opts.headers, opts.cookie_header.as_deref())
-            .await
-            .filter(|t| *t > resume_from);
+        let bounded_total =
+            probe_total(client, url, &opts.headers, cookie_for(opts, url).as_deref())
+                .await
+                .filter(|t| *t > resume_from);
         match bounded_total {
             Some(total) => {
                 req = req.header("Range", format!("bytes={resume_from}-{}", total - 1));
@@ -503,7 +520,7 @@ async fn download_range_to_file(
         for (k, v) in &opts.headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        if let Some(c) = &opts.cookie_header {
+        if let Some(c) = cookie_for(opts, url) {
             req = req.header("Cookie", c.as_str());
         }
         let result = async {
@@ -908,13 +925,26 @@ pub async fn download_hls(
         }
     }
     let headers = &opts.headers;
-    let cookie = opts.cookie_header.as_deref();
     let mut url = manifest_url.to_string();
-    let mut text = fetch_text(client, &url, headers, cookie, opts.fragment_retries).await?;
+    let mut text = fetch_text(
+        client,
+        &url,
+        headers,
+        cookie_for(opts, &url).as_deref(),
+        opts.fragment_retries,
+    )
+    .await?;
     if text.contains("#EXT-X-STREAM-INF") {
         if let Some(variant) = pick_best_hls_variant(&text, &url) {
             url = variant;
-            text = fetch_text(client, &url, headers, cookie, opts.fragment_retries).await?;
+            text = fetch_text(
+                client,
+                &url,
+                headers,
+                cookie_for(opts, &url).as_deref(),
+                opts.fragment_retries,
+            )
+            .await?;
         }
     }
     let segments = parse_media_playlist(&text, &url)?;
@@ -937,12 +967,26 @@ pub async fn download_hls(
     for seg in &segments {
         if let Some(init) = &seg.init_url {
             // Initialization segments are never encrypted.
-            let data = fetch_bytes(client, init, headers, cookie, opts.fragment_retries).await?;
+            let data = fetch_bytes(
+                client,
+                init,
+                headers,
+                cookie_for(opts, init).as_deref(),
+                opts.fragment_retries,
+            )
+            .await?;
             file.write_all(&data).await?;
             written += data.len() as u64;
         }
-        let mut data =
-            fetch_bytes(client, &seg.url, headers, cookie, opts.fragment_retries).await?;
+        let seg_cookie = cookie_for(opts, &seg.url);
+        let mut data = fetch_bytes(
+            client,
+            &seg.url,
+            headers,
+            seg_cookie.as_deref(),
+            opts.fragment_retries,
+        )
+        .await?;
         if let Some(key_url) = &seg.key_url {
             if let Some(method) = key_url.strip_prefix("unsupported-method:") {
                 bail!("unsupported HLS encryption method: {method}");
@@ -950,8 +994,15 @@ pub async fn download_hls(
             let key = match key_cache.get(key_url) {
                 Some(k) => k.clone(),
                 None => {
-                    let raw = fetch_bytes(client, key_url, headers, cookie, opts.fragment_retries)
-                        .await?;
+                    let key_cookie = cookie_for(opts, key_url);
+                    let raw = fetch_bytes(
+                        client,
+                        key_url,
+                        headers,
+                        key_cookie.as_deref(),
+                        opts.fragment_retries,
+                    )
+                    .await?;
                     if raw.len() < 16 {
                         bail!("HLS key from {key_url} is {} bytes, expected 16", raw.len());
                     }
@@ -998,7 +1049,7 @@ pub async fn download_mhtml(
             client,
             fu,
             &opts.headers,
-            opts.cookie_header.as_deref(),
+            cookie_for(opts, fu).as_deref(),
             opts.fragment_retries,
         )
         .await?;
@@ -1130,5 +1181,53 @@ mod tests {
             Duration::ZERO,
         );
         assert_eq!(out, "[dl] 0.0%|unknown");
+    }
+
+    #[test]
+    fn cookie_for_uses_jar_scope_per_url() {
+        let jar = crate::net::CookieJar {
+            cookies: vec![
+                crate::net::Cookie {
+                    domain: "media.example".to_string(),
+                    include_subdomains: true,
+                    path: "/".to_string(),
+                    secure: true,
+                    expires: 0,
+                    name: "session".to_string(),
+                    value: "secret".to_string(),
+                },
+                crate::net::Cookie {
+                    domain: "cdn.other".to_string(),
+                    include_subdomains: false,
+                    path: "/".to_string(),
+                    secure: true,
+                    expires: 0,
+                    name: "other".to_string(),
+                    value: "nope".to_string(),
+                },
+            ],
+        };
+        let opts = DownloadOpts {
+            cookie_header: Some("manifest-only".to_string()),
+            cookie_jar: Some(std::sync::Arc::new(jar)),
+            ..Default::default()
+        };
+        assert_eq!(
+            cookie_for(&opts, "https://media.example/seg1.ts").as_deref(),
+            Some("session=secret")
+        );
+        assert_eq!(
+            cookie_for(&opts, "https://cdn.unknown/seg1.ts"),
+            None,
+            "the manifest cookie must not follow playlist URLs to other hosts"
+        );
+        let plain = DownloadOpts {
+            cookie_header: Some("fixed".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            cookie_for(&plain, "https://anything.example/").as_deref(),
+            Some("fixed")
+        );
     }
 }

@@ -18,15 +18,27 @@ pub fn parse_mpd_formats(
     let segurl_re = Regex::new(r#"<SegmentURL\b[^>]*media="([^"]+)""#).unwrap();
     let seg_timeline_re = Regex::new(r"<S\b[^>]*>").unwrap();
     let adaptation_re = Regex::new(r"<AdaptationSet\b[^>]*>").unwrap();
-    // Map each representation start offset to its adaptation set mime/codecs inheritance (best-effort: use mime from adaptation tag if rep lacks).
-    let mut adaptation_mimes: Vec<(usize, String, String)> = Vec::new();
+    // AdaptationSet defaults inherited by each following representation
+    // (mime/codecs and, for CDA-style manifests, video geometry/fps).
+    struct AdaptationMeta {
+        pos: usize,
+        mime: String,
+        codecs: String,
+        width: Option<i64>,
+        height: Option<i64>,
+        fps: Option<f64>,
+    }
+    let mut adaptation_mimes: Vec<AdaptationMeta> = Vec::new();
     for m in adaptation_re.find_iter(manifest) {
         let tag = m.as_str();
-        adaptation_mimes.push((
-            m.start(),
-            attr(tag, "mimeType").unwrap_or_default(),
-            attr(tag, "codecs").unwrap_or_default(),
-        ));
+        adaptation_mimes.push(AdaptationMeta {
+            pos: m.start(),
+            mime: attr(tag, "mimeType").unwrap_or_default(),
+            codecs: attr(tag, "codecs").unwrap_or_default(),
+            width: attr(tag, "width").and_then(|v| v.parse::<i64>().ok()),
+            height: attr(tag, "height").and_then(|v| v.parse::<i64>().ok()),
+            fps: attr(tag, "frameRate").and_then(|v| parse_frame_rate(&v)),
+        });
     }
     // BaseURL elements outside representations (MPD/Period/AdaptationSet
     // scope) are inherited by every following representation.
@@ -59,21 +71,45 @@ pub fn parse_mpd_formats(
                 effective_base = resolve_url(&effective_base, text);
             }
         }
-        let (ad_mime, ad_codecs) = adaptation_mimes
-            .iter()
-            .rev()
-            .find(|(pos, _, _)| *pos <= start)
-            .map(|(_, a, b)| (a.clone(), b.clone()))
+        let adaptation = adaptation_mimes.iter().rev().find(|a| a.pos <= start);
+        let mime = attr(attrs, "mimeType")
+            .or_else(|| adaptation.map(|a| a.mime.clone()))
             .unwrap_or_default();
-        let mime = attr(attrs, "mimeType").unwrap_or(ad_mime);
-        let codecs = attr(attrs, "codecs").unwrap_or(ad_codecs);
+        let codecs = attr(attrs, "codecs")
+            .or_else(|| adaptation.map(|a| a.codecs.clone()))
+            .unwrap_or_default();
         let id_attr = attr(attrs, "id").unwrap_or_else(|| format!("dash{}", out.len()));
         let bandwidth: f64 = attr(attrs, "bandwidth")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0);
-        let width = attr(attrs, "width").and_then(|v| v.parse::<i64>().ok());
-        let height = attr(attrs, "height").and_then(|v| v.parse::<i64>().ok());
-        let fps = attr(attrs, "frameRate").and_then(|v| v.parse::<f64>().ok());
+        let is_audio = mime.split('/').next() == Some("audio");
+        let width = attr(attrs, "width")
+            .and_then(|v| v.parse::<i64>().ok())
+            .or_else(|| {
+                if is_audio {
+                    None
+                } else {
+                    adaptation.and_then(|a| a.width)
+                }
+            });
+        let height = attr(attrs, "height")
+            .and_then(|v| v.parse::<i64>().ok())
+            .or_else(|| {
+                if is_audio {
+                    None
+                } else {
+                    adaptation.and_then(|a| a.height)
+                }
+            });
+        let fps = attr(attrs, "frameRate")
+            .and_then(|v| parse_frame_rate(&v))
+            .or_else(|| {
+                if is_audio {
+                    None
+                } else {
+                    adaptation.and_then(|a| a.fps)
+                }
+            });
         let (kind, sub) = match mime.split_once('/') {
             Some((a, b)) => (a.to_string(), b.to_string()),
             None => (mime.clone(), String::new()),
@@ -242,6 +278,17 @@ fn xml_unescape(s: &str) -> String {
         .replace("&apos;", "'")
 }
 
+fn parse_frame_rate(s: &str) -> Option<f64> {
+    if let Some((num, den)) = s.split_once('/') {
+        let num: f64 = num.trim().parse().ok()?;
+        let den: f64 = den.trim().parse().ok()?;
+        if den != 0.0 {
+            return Some(num / den);
+        }
+    }
+    s.trim().parse().ok()
+}
+
 fn attr(tag: &str, name: &str) -> Option<String> {
     let re = Regex::new(&format!(r#"\b{}\s*=\s*"([^"]*)""#, name)).ok()?;
     re.captures(tag)
@@ -322,5 +369,21 @@ mod tests {
     fn iso_duration() {
         assert_eq!(parse_iso_duration("PT11.796S"), 11.796);
         assert_eq!(parse_iso_duration("PT1H2M3S"), 3723.0);
+    }
+    #[test]
+    fn inherits_adaptation_geometry() {
+        let mpd = r#"<MPD><Period>
+<AdaptationSet id="0" contentType="video" width="854" height="480" frameRate="12800/512">
+  <Representation id="0" bandwidth="478572" codecs="avc1.42c01e" mimeType="video/mp4">
+    <BaseURL>video.mp4</BaseURL><SegmentBase indexRange="835-1142"><Initialization range="0-834"/></SegmentBase>
+  </Representation>
+</AdaptationSet>
+</Period></MPD>"#;
+        let fmts = parse_mpd_formats(mpd, "https://cdn.example/v.mpd", 45);
+        assert_eq!(fmts.len(), 1);
+        assert_eq!(fmts[0].width, Some(854));
+        assert_eq!(fmts[0].height, Some(480));
+        assert_eq!(fmts[0].fps, Some(25.0));
+        assert_eq!(fmts[0].vcodec, "avc1.42c01e");
     }
 }

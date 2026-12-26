@@ -41,6 +41,7 @@ struct App {
     any_error: bool,
     downloaded_count: usize,
     archive: HashSet<String>,
+    legacy_youtube_ids: HashSet<String>,
     home_dir: PathBuf,
     temp_dir: PathBuf,
     home_template: String,
@@ -219,6 +220,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
             .filter(|_| !opts.no_progress && (opts.progress || !quiet))
             .cloned(),
         progress_delta: opts.progress_delta.unwrap_or(0.4),
+        cookie_jar: Some(std::sync::Arc::new(jar.clone())),
         cookie_header: jar.header_for(&url::Url::parse("https://www.youtube.com/").unwrap()),
         headers: extra_headers,
     };
@@ -230,6 +232,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
 
     // download archive
     let mut archive = HashSet::new();
+    let mut legacy_youtube_ids = HashSet::new();
     if let Some(path) = &opts.download_archive {
         if Path::new(path).exists() {
             if let Ok(text) = tokio::fs::read_to_string(path).await {
@@ -238,7 +241,26 @@ async fn run_inner(opts: Opts) -> Result<i32> {
                     if line.is_empty() {
                         continue;
                     }
-                    archive.insert(line.split_whitespace().last().unwrap_or(line).to_string());
+                    // Records are "{extractor} {id}" (per-site identity);
+                    // tolerate legacy bare ids.
+                    if let Some((site, id)) = line.split_once(' ') {
+                        let id = id.trim();
+                        if !id.is_empty() {
+                            if site == "youtube" {
+                                // Legacy writer labelled every item
+                                // "youtube", and the line cannot recover
+                                // the true extractor. Keep it exact-only
+                                // for YouTube and record it as a legacy
+                                // YouTube record, never as a wildcard.
+                                archive.insert(format!("youtube {id}"));
+                                legacy_youtube_ids.insert(id.to_string());
+                            } else {
+                                archive.insert(format!("{site} {id}"));
+                            }
+                        }
+                    } else {
+                        archive.insert(line.to_string());
+                    }
                 }
             }
         }
@@ -263,6 +285,7 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         any_error: false,
         downloaded_count: 0,
         archive,
+        legacy_youtube_ids,
         home_dir,
         temp_dir,
         home_template,
@@ -315,6 +338,149 @@ async fn run_inner(opts: Opts) -> Result<i32> {
         return Ok(2);
     }
     Ok(if app.any_error { 1 } else { 0 })
+}
+
+/// Archive record key: extractor label + id, so a CDA id can never be
+/// confused with a same-id YouTube (or other site) record.
+fn archive_key(info: &Info) -> String {
+    let label = info.extractor.as_deref().unwrap_or("youtube");
+    format!("{label} {}", info.id)
+}
+
+/// Whether a download should be skipped for `info`.
+///
+/// Current records are exact `{extractor} {id}` keys. Legacy bare ids in
+/// the file are ambiguous (old CLI discarded the site label) and match
+/// every site, mirroring the pre-fix behavior. Legacy `youtube {id}`
+/// records match only YouTube videos, preserving the pre-fix YouTube
+/// skip while preventing cross-site misapplication.
+fn archive_matches_set(
+    archive: &HashSet<String>,
+    legacy_youtube_ids: &HashSet<String>,
+    info: &Info,
+) -> bool {
+    let label = info.extractor.as_deref().unwrap_or("youtube");
+    if label == "youtube" && legacy_youtube_ids.contains(&info.id) {
+        return true;
+    }
+    if archive.contains(&archive_key(info)) {
+        return true;
+    }
+    // Bare-id legacy records match every site (ambiguous history).
+    if archive.contains(&info.id) {
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::archive_key;
+    use crate::model::Info;
+
+    #[test]
+    fn archive_key_includes_extractor() {
+        let info = Info {
+            id: "57413289".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(archive_key(&info), "cda 57413289");
+        let no_extractor = Info {
+            id: "57413289".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(archive_key(&no_extractor), "youtube 57413289");
+    }
+
+    #[test]
+    fn legacy_youtube_records_match_youtube_only() {
+        use std::collections::HashSet;
+        // Old writer stored "youtube {id}" for every site; we can only
+        // attribute it to YouTube.
+        let mut archive = HashSet::new();
+        archive.insert("youtube abc123".to_string());
+        let mut legacy_youtube_ids = HashSet::new();
+        legacy_youtube_ids.insert("abc123".to_string());
+
+        let yt = Info {
+            id: "abc123".to_string(),
+            extractor: Some("youtube".to_string()),
+            ..Default::default()
+        };
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &yt
+        ));
+
+        let cda = Info {
+            id: "abc123".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        assert!(!super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &cda
+        ));
+    }
+
+    #[test]
+    fn bare_legacy_records_match_every_site() {
+        use std::collections::HashSet;
+        let mut archive = HashSet::new();
+        archive.insert("abc123".to_string());
+        let legacy_youtube_ids = HashSet::new();
+        let yt = Info {
+            id: "abc123".to_string(),
+            extractor: Some("youtube".to_string()),
+            ..Default::default()
+        };
+        let cda = Info {
+            id: "abc123".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &yt
+        ));
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &cda
+        ));
+    }
+
+    #[test]
+    fn current_site_records_require_exact_label() {
+        use std::collections::HashSet;
+        let mut archive = HashSet::new();
+        archive.insert("cda abc123".to_string());
+        let legacy_youtube_ids = HashSet::new();
+        let cda = Info {
+            id: "abc123".to_string(),
+            extractor: Some("cda".to_string()),
+            ..Default::default()
+        };
+        let yt = Info {
+            id: "abc123".to_string(),
+            extractor: Some("youtube".to_string()),
+            ..Default::default()
+        };
+        assert!(super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &cda
+        ));
+        assert!(!super::archive_matches_set(
+            &archive,
+            &legacy_youtube_ids,
+            &yt
+        ));
+    }
 }
 
 fn resolve_simulate(opts: &Opts) -> bool {
@@ -504,6 +670,7 @@ impl App {
                 crate::extractor::sites::Site::Niconico => "niconico",
                 crate::extractor::sites::Site::Audius => "audius",
                 crate::extractor::sites::Site::Mixcloud => "mixcloud",
+                crate::extractor::sites::Site::Cda => "cda",
                 crate::extractor::sites::Site::YouTube => "youtube",
             };
             eprintln!("[{label}] Extracting URL: {url}");
@@ -580,7 +747,7 @@ impl App {
                 }
             }
             let entry = entries[orig_idx].clone();
-            if self.archive.contains(&entry.id) {
+            if self.archive_matches(&entry) {
                 self.info(&format!(
                     "[download] {}: has already been downloaded",
                     entry.id
@@ -663,7 +830,7 @@ impl App {
 
     async fn process_video(&mut self, mut info: Info) -> Result<Outcome> {
         // archive
-        if self.archive.contains(&info.id) && !info.id.is_empty() {
+        if !info.id.is_empty() && self.archive_matches(&info) {
             self.info(&format!(
                 "[download] {}: has already been downloaded",
                 info.id
@@ -863,7 +1030,7 @@ impl App {
         }
         if downloaded_any {
             self.downloaded_count += 1;
-            self.record_archive(&info.id).await;
+            self.record_archive(&info).await;
         }
         // after_dl prints use primary path
         self.run_prints(&info_for_dump, PrintStage::AfterDl, Some(&primary_path))
@@ -1569,7 +1736,11 @@ impl App {
         Ok(())
     }
 
-    async fn record_archive(&self, video_id: &str) {
+    fn archive_matches(&self, info: &Info) -> bool {
+        archive_matches_set(&self.archive, &self.legacy_youtube_ids, info)
+    }
+
+    async fn record_archive(&self, info: &Info) {
         if let Some(path) = &self.opts.download_archive {
             use tokio::io::AsyncWriteExt;
             if let Ok(mut file) = tokio::fs::OpenOptions::new()
@@ -1579,7 +1750,7 @@ impl App {
                 .await
             {
                 let _ = file
-                    .write_all(format!("youtube {video_id}\n").as_bytes())
+                    .write_all(format!("{}\n", archive_key(info)).as_bytes())
                     .await;
             }
         }
