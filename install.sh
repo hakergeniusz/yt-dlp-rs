@@ -81,7 +81,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$NAME" in
-    ''|*/*) die "invalid --name: $NAME" ;;
+    ''|.|..|*/*) die "invalid --name: $NAME" ;;
 esac
 [ -n "$PREFIX" ] && [ "$PREFIX" != '/' ] || die "refusing to install into '$PREFIX'"
 
@@ -140,15 +140,13 @@ info "Fetching: $URL"
 curl -fsSL --retry 3 --retry-delay 1 "$URL" -o "$work/$ASSET" \
     || die "no release asset for ${TARGET} at ${URL}"
 
-if curl -fsSL --retry 3 --retry-delay 1 "$SHA_URL" -o "$work/$ASSET.sha256"; then
-    expected=$(awk 'NR==1 {print $1}' "$work/$ASSET.sha256")
-    [ -n "$expected" ] || die "empty SHA-256 sidecar: $SHA_URL"
-    actual=$(sha256_of "$work/$ASSET")
-    [ "$actual" = "$expected" ] || die "SHA-256 mismatch: expected $expected, got $actual"
-    ok "SHA-256 verified: $actual"
-else
-    warn "no SHA-256 sidecar at $SHA_URL; checksum for transparency: $(sha256_of "$work/$ASSET")"
-fi
+curl -fsSL --retry 3 --retry-delay 1 "$SHA_URL" -o "$work/$ASSET.sha256" \
+    || die "could not fetch SHA-256 sidecar: $SHA_URL (refusing to install an unverified binary)"
+expected=$(awk 'NR==1 {print $1}' "$work/$ASSET.sha256")
+[ -n "$expected" ] || die "empty SHA-256 sidecar: $SHA_URL"
+actual=$(sha256_of "$work/$ASSET")
+[ "$actual" = "$expected" ] || die "SHA-256 mismatch: expected $expected, got $actual"
+ok "SHA-256 verified: $actual"
 
 mkdir -p "$work/extract"
 tar -xf "$work/$ASSET" -C "$work/extract" || die "could not extract $ASSET"
