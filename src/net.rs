@@ -138,6 +138,10 @@ pub struct HttpOptions {
     pub no_check_certificate: bool,
     pub timeout_secs: u64,
     pub source_address: Option<String>,
+    /// Bind outgoing sockets to an IPv4 / IPv6 local address so DNS results
+    /// of the other family cannot be used (--force-ipv4 / --force-ipv6).
+    pub force_ipv4: bool,
+    pub force_ipv6: bool,
 }
 
 pub fn build_client(opts: &HttpOptions) -> Result<reqwest::Client> {
@@ -176,6 +180,10 @@ pub fn build_client(opts: &HttpOptions) -> Result<reqwest::Client> {
             .parse()
             .with_context(|| format!("invalid source address {addr}"))?;
         b = b.local_address(ip);
+    } else if opts.force_ipv4 {
+        b = b.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    } else if opts.force_ipv6 {
+        b = b.local_address(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED));
     }
     b.build().context("building HTTP client")
 }
