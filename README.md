@@ -35,6 +35,19 @@ All merging/postprocessing goes through the `MediaBackend` trait in `src/media.r
 
 ## Install / build
 
+One-liner for Linux and macOS (AMD64 and ARM64), installs `yt-dlp` into
+`~/.local/bin` with SHA-256 verification:
+
+```sh
+curl -fsSL https://hakergeniusz.github.io/yt-dlp-rs/install.sh | sh
+```
+
+Pass `--name yt-dlp-rs` to keep an existing Python `yt-dlp`, `--prefix DIR`
+for another install directory, or `--version v0.6.3` to pin a release.
+See [install.sh](install.sh) for details.
+
+Build from source instead:
+
 Requirements: Rust 1.82+, a C compiler (for embedded QuickJS), and `ffmpeg` on `PATH` only if you want merging/postprocessing. Build cache on this machine is mirrored to `/mnt/remote-cache/yt-dlp-rs/`.
 
 ```sh
