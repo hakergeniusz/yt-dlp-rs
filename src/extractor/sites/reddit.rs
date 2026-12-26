@@ -8,7 +8,7 @@
 use super::{base_info, require_id};
 use crate::extractor::player::parse_i64_str;
 use crate::model::{Format, Info, Thumbnail};
-use crate::net::get_text_with_retries;
+use crate::net::{get_text_with_retries, get_with_retries};
 use anyhow::{bail, Context, Result};
 use regex::Regex;
 use serde_json::Value;
@@ -57,9 +57,7 @@ pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> 
             "application/json, text/plain, */*".to_string(),
         );
         let _ = &parsed;
-        match get_text_with_retries(&extractor.http, &endpoint, &headers, cookie.as_deref(), 0)
-            .await
-        {
+        match fetch_listing_text(&extractor.http, &endpoint, &headers, cookie.as_deref()).await {
             Ok(text) => match parse_listing(&text, &id) {
                 Ok(mut info) => {
                     // Replace heuristic formats with real DASH representations
@@ -145,6 +143,57 @@ pub async fn extract(extractor: &mut crate::extractor::Extractor, raw: &str) -> 
         }
     }
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("could not fetch Reddit post {id}")))
+}
+
+fn http_status_error(status: u32) -> anyhow::Error {
+    if status == 401 || status == 403 || status == 429 {
+        anyhow::anyhow!(
+            "Reddit refused the anonymous request (HTTP {status}); it requires a signed-in session from this network - retry with --cookies cookies.txt (or --cookies-from-browser firefox when built with the browser-cookies feature)"
+        )
+    } else {
+        anyhow::anyhow!("Reddit returned HTTP {status}")
+    }
+}
+
+/// Reddit answers anonymous `.json` requests with a login or block page (HTTP
+/// 200 HTML) on some networks. Report that instead of a JSON parse error.
+fn classify_non_json(text: &str) -> Option<String> {
+    let t = text.trim_start();
+    if t.starts_with('[') || t.starts_with('{') {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    let msg = if lower.contains("reason=lor2")
+        || lower.contains("/login")
+        || lower.contains("welcome to reddit")
+    {
+        "Reddit requires a signed-in session from this network (it served the login page instead of JSON); retry with --cookies cookies.txt (or --cookies-from-browser firefox when built with the browser-cookies feature)"
+    } else if lower.contains("whoa there")
+        || lower.contains("blocked")
+        || lower.contains("rate limit")
+    {
+        "Reddit blocked the anonymous request; retry later or with --cookies cookies.txt from a logged-in browser"
+    } else {
+        "Reddit returned a non-JSON response (likely a login or block page); retry with --cookies cookies.txt from a logged-in browser"
+    };
+    Some(msg.to_string())
+}
+
+async fn fetch_listing_text(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    cookie: Option<&str>,
+) -> Result<String> {
+    let (status, _, bytes) = get_with_retries(client, url, headers, cookie, 0).await?;
+    if status >= 400 {
+        return Err(http_status_error(status));
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(msg) = classify_non_json(&text) {
+        bail!("{msg}");
+    }
+    Ok(text)
 }
 
 fn parse_listing(text: &str, fallback_id: &str) -> Result<Info> {
@@ -452,5 +501,31 @@ mod tests {
         assert_eq!(info.formats.len(), 1);
         assert_eq!(info.formats[0].ext, "jpg");
         assert!(info.formats[0].is_image());
+    }
+
+    #[test]
+    fn classifies_login_and_block_pages() {
+        let login = "<!DOCTYPE html>\n<html><head><title>Welcome to Reddit</title></head></html>";
+        let msg = classify_non_json(login).expect("login page classified");
+        assert!(msg.contains("signed-in session"), "{msg}");
+        assert!(msg.contains("--cookies"), "{msg}");
+
+        let blocked = "<html><body>whoa there, pardner! request blocked</body></html>";
+        let msg = classify_non_json(blocked).expect("block page classified");
+        assert!(msg.contains("blocked"), "{msg}");
+
+        assert!(classify_non_json(r#"[{"data":{}}]"#).is_none());
+        assert!(classify_non_json("  {\"error\": 403}").is_none());
+    }
+
+    #[test]
+    fn auth_status_errors_are_actionable() {
+        for status in [401, 403, 429] {
+            let msg = http_status_error(status).to_string();
+            assert!(msg.contains("signed-in session"), "{status}: {msg}");
+            assert!(msg.contains("--cookies"), "{status}: {msg}");
+        }
+        let msg = http_status_error(500).to_string();
+        assert!(msg.contains("HTTP 500"), "{msg}");
     }
 }
